@@ -11,6 +11,8 @@ The same Manifest V3 popup from [the extension fixture](../tests/extension/popup
 
 Run `python3 tests/chromium-control.py` from the checkout for the Chromium control. Run the browser suite from [the test instructions](USAGE.md) and inspect the output of `extensionCapability` for the Qt result. The Qt test verifies execution of the popup. An unavailable API does not turn that test red.
 
+The 1.4.0-dev retest reproduced the same Qt query failure. The Chromium control now also opens a background tab, selects it, verifies its identity, returns to the extension page, closes the new tab and checks the remaining active tab. A loopback resource waits for the extension to finish before Chromium captures the result. This proves the APIs work on Chromium-owned tabs. Cramarchy still uses Qt views and has no Chromium tab mapping.
+
 ## Decision and next proof
 
 Keep the Qt build usable while evaluating a browser host that owns the actual tabs. Installing an extension in a separate Chromium process would leave the extension operating on the wrong tabs. The control does not establish that a different host will give Cramarchy full compatibility.

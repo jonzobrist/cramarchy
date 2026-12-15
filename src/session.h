@@ -1,6 +1,10 @@
 #pragma once
 
 #include "cracore.h"
+#include "storage/store.h"
+#include "application/commands.h"
+#include <memory>
+#include <QUuid>
 #include <QClipboard>
 #include <QImage>
 #include <QQuickWebEngineProfile>
@@ -29,8 +33,24 @@ public:
             return;
         QDir().mkpath(directory);
         writable = lock.tryLock();
+        if (writable && Store::active(directory)) {
+            QFile marker(directory+"/storage.sqlite");
+            if (!marker.open(QIODevice::ReadOnly) || marker.readAll()!="1\n") { writable=false; return; }
+            database=std::make_unique<Store>(directory);
+            connect(database.get(), &Store::writeFailed, this, &Session::writeFailed, Qt::QueuedConnection);
+        }
     }
 
+    Q_INVOKABLE QString newIdentity() const { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
+    Q_PROPERTY(bool sqlite READ sqlite CONSTANT)
+    bool sqlite() const { return bool(database); }
+    Q_SIGNAL void writeFailed();
+    Q_INVOKABLE bool persist(const QString &metadata, const QString &tabs, const QString &archive,
+                             const QString &history, const QString &updates, bool wait) {
+        if (!database || !writable) return false;
+        return database->write({metadata.toUtf8(), tabs.toUtf8(), archive.toUtf8(),
+                                history.toUtf8(), updates.toUtf8()},wait);
+    }
     bool usable() const { return ephemeral || writable; }
 
     // Numeric storage names are stable across display-name changes. Profiles
@@ -92,6 +112,7 @@ public:
         if (!writable)
             return false;
         snapshot.clear();
+        if (database && QFile::exists(path) && !QFile::remove(path)) return false;
         const auto backup = path + ".bak";
         return !QFile::exists(backup) || QFile::remove(backup);
     }
@@ -101,23 +122,18 @@ public:
         return QProcess::startDetached(QCoreApplication::applicationFilePath(), {"--private"});
     }
 
-    Q_INVOKABLE int availableMemoryMiB() const
-    {
-        QFile mem("/proc/meminfo");
-        if (!mem.open(QIODevice::ReadOnly)) return -1;
-        for (const auto &line : mem.readAll().split('\n')) {
-            if (!line.startsWith("MemAvailable:")) continue;
-            bool ok = false;
-            const auto kib = line.simplified().split(' ').value(1).toLongLong(&ok);
-            if (ok && kib > 0) return int(kib / 1024);
-        }
-        return -1;
-    }
+    Q_INVOKABLE int availableMemoryMiB() const { return Commands::availableMiB(); }
 
     Q_INVOKABLE QString load(bool backup = false)
     {
         if (ephemeral)
             return {};
+        if (database) {
+            if (backup) return {};
+            const auto bytes=database->read();
+            if (!Store::valid(bytes)) { writable=false; return QStringLiteral("{unreadable"); }
+            return QString::fromUtf8(bytes);
+        }
         QFile file(backup ? path + ".bak" : path);
         if (!file.exists())
             return {};
@@ -139,6 +155,7 @@ public:
             return true;
         if (!writable)
             return false;
+        if (database) return false;
         if (!snapshot.isEmpty()) {
             if (!writeFile(path + ".bak", snapshot))
                 return false;
@@ -150,7 +167,7 @@ public:
     // Preserve the previous validated session through the entire next run.
     Q_INVOKABLE void rememberSession(const QString &json)
     {
-        if (!ephemeral)
+        if (!database && !ephemeral)
             snapshot = json.toUtf8();
     }
 
@@ -385,4 +402,5 @@ private:
     bool writable = false;
     const bool ephemeral;
     QByteArray snapshot;
+    std::unique_ptr<Store> database;
 };

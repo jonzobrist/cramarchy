@@ -98,12 +98,15 @@ QtObject {
             return false
         })
         if (!safe.length) { status = qsTr("No eligible background tabs"); return }
-        for (const e of safe)
+        for (const e of safe) {
             e.tab.sleep = {x:e.pos[0], y:e.pos[1], zoom:e.pane.view.zoomFactor, profile:e.pane.accountId, url:e.address}
+            browser.touchTab(e.tab)
+        }
         // A single atomic checkpoint per batch. Never release on a failed save.
         if (!browser.save()) {
             for (const e of safe) {
                 delete e.tab.sleep
+                browser.touchTab(e.tab)
                 e.pane.view.lifecycleState = WebEngineView.LifecycleState.Active
             }
             status = qsTr("Could not save session. Tabs kept open.")
@@ -117,10 +120,10 @@ QtObject {
             }
             else {
                 delete e.tab.sleep
+                browser.touchTab(e.tab)
                 e.pane.view.lifecycleState = WebEngineView.LifecycleState.Active
             }
         }
         status = qsTr("Suspended %1 background tabs").arg(lastCount)
-        browser.tabs = browser.tabs.slice()
     }
 }

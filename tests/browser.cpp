@@ -1,4 +1,5 @@
 #include "browserwindow.h"
+#include <sqlite3.h>
 #include "import.h"
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
@@ -374,6 +375,7 @@ private slots:
             QCOMPARE(evaluate(w, "adaptive.outstanding").toInt(), 0);
             evaluate(w,"keepHosts=[]; adaptive.sweep(false,Date.now()+130000,4096)");
             QCOMPARE(evaluate(w, "adaptive.outstanding").toInt(), 0);
+            QVERIFY(evaluate(w,"save()").toBool());
             suspend.start();
             evaluate(w,"adaptive.sweep(false,Date.now()+11000,900)");
             QCOMPARE(evaluate(w,"adaptive.outstanding").toInt(),1);
@@ -414,6 +416,18 @@ private slots:
         QCOMPARE(evaluate(w,view+".lifecycleState").toInt(),0);
         evaluate(w,"save()");
         QVERIFY(!next.session.load().contains("draft"));
+    }
+
+    void sqliteAdaptiveSleep()
+    {
+        const auto dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        {
+            BrowserWindow seed;
+            QVERIFY(evaluate(seed.engine.rootObjects().value(0), "save()").toBool());
+        }
+        QVERIFY(Store::migrate(dir,false));
+        adaptiveSleep();
+        QVERIFY(Store::migrate(dir,true));
     }
 
     void backgroundTabs()
@@ -926,6 +940,134 @@ private slots:
         QTRY_COMPARE(evaluate(window, "tabs.length").toInt(), 2);
         QTRY_COMPARE(evaluate(window, "current.url").toString(), origin + "/opened");
         QTRY_COMPARE(evaluate(window, "left.view.title").toString(), "left");
+    }
+
+    void sqliteRoundTrip()
+    {
+        const auto dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        QString identity;
+        {
+            BrowserWindow browser;
+            auto w = browser.engine.rootObjects().value(0);
+            QVERIFY(w);
+            identity = evaluate(w,"spaceKeys[0]").toString();
+            QVERIFY(!identity.isEmpty());
+            evaluate(w,"spaces=spaces.concat(['Second'])");
+            evaluate(w,"reorderSpace(0,1)");
+            QCOMPARE(evaluate(w,"spaceKeys[1]").toString(),identity);
+            evaluate(w,"archiveHours=0");
+            evaluate(w, "newTab('http://127.0.0.1:1/item')");
+            QVERIFY(evaluate(w, "save()").toBool());
+        }
+        QVERIFY(Store::migrate(dir,false));
+        {
+            BrowserWindow browser;
+            auto w = browser.engine.rootObjects().value(0);
+            QVERIFY(w && browser.session.sqlite());
+            QVERIFY(!Store::migrate(dir,true));
+            QCOMPARE(evaluate(w,"tabs.length").toInt(),2);
+            QVERIFY(evaluate(w,"save()").toBool());
+            sqlite3 *other = nullptr;
+            QCOMPARE(sqlite3_open(QFile::encodeName(dir+"/browser.db").constData(),&other),SQLITE_OK);
+            auto closeDb = qScopeGuard([&]{sqlite3_close(other);});
+            auto sql = [&](const char *query) {
+                return sqlite3_exec(other,query,nullptr,nullptr,nullptr)==SQLITE_OK;
+            };
+            // No archive writes while renaming. Abort a real archive mid-transaction.
+            QVERIFY(sql("CREATE TRIGGER deny_archive BEFORE UPDATE ON sections WHEN old.kind=2 "
+                        "BEGIN SELECT RAISE(ABORT,'archive touched'); END;"));
+            QVERIFY(evaluate(w,"(function(){current.alias='before';touchTab(current);return save()})()").toBool());
+            evaluate(w,"closeTab(current)");
+            QVERIFY(evaluate(w,"saveFailed").toBool());
+            QCOMPARE(evaluate(w,"tabs.length").toInt(),2);
+            QCOMPARE(evaluate(w,"archive.length").toInt(),0);
+            QCOMPARE(evaluate(w,"current.alias").toString(),QString("before"));
+            QVERIFY(browser.session.load().contains("before"));
+            QVERIFY(sql("DROP TRIGGER deny_archive"));
+            QVERIFY(evaluate(w,"save()").toBool());
+            evaluate(w,"closeTab(current)");
+            QCOMPARE(evaluate(w,"archive.length").toInt(),1);
+        }
+        {
+            BrowserWindow browser;
+            auto w = browser.engine.rootObjects().value(0);
+            QVERIFY(w);
+            QCOMPARE(evaluate(w,"archive.length").toInt(),1);
+            evaluate(w,"restoreTab()");
+            QCOMPARE(evaluate(w,"tabs.length").toInt(),2);
+            const auto before = evaluate(w,"visibleRows.structuralChanges").toInt();
+            evaluate(w,"current.alias='saved edit'");
+            evaluate(w,"touchTab(current)");
+            QVERIFY(evaluate(w,"save(false)").toBool());
+            QCOMPARE(evaluate(w,"visibleRows.structuralChanges").toInt(),before);
+            QVERIFY(browser.session.load().contains("saved edit"));
+        }
+        QVERIFY(Store::migrate(dir,true));
+        BrowserWindow browser;
+        auto w = browser.engine.rootObjects().value(0);
+        QVERIFY(w && !browser.session.sqlite());
+        QCOMPARE(evaluate(w,"current.alias").toString(),QString("saved edit"));
+        QCOMPARE(evaluate(w,"spaceKeys[1]").toString(),identity);
+        QCOMPARE(evaluate(w,"archive.length").toInt(),0);
+    }
+
+    void sqliteResponsiveness()
+    {
+        const auto dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        {
+            BrowserWindow seed;
+            QVERIFY(evaluate(seed.engine.rootObjects().value(0),"save()").toBool());
+        }
+        QVERIFY(Store::migrate(dir,false));
+        measureUpdates();
+        QVERIFY(Store::migrate(dir,true));
+    }
+
+private:
+    void measureUpdates()
+    {
+        BrowserWindow browser;
+        auto w = qobject_cast<QQuickWindow *>(browser.engine.rootObjects().value(0));
+        QVERIFY(w && readyForKeys(w));
+        auto bench = [&](const char *label,const char *code) {
+            QQmlExpression expr(qmlContext(w),w,code);
+            QList<double> samples;
+            for(int i=0;i<103;++i){
+                QElapsedTimer timer;
+                timer.start();
+                auto v=expr.evaluate();
+                auto ms=timer.nsecsElapsed()/1e6;
+                QVERIFY2(!expr.hasError(),qPrintable(expr.error().toString()));
+                QVERIFY(v.toBool());
+                if(i>=3) samples.append(ms);
+                QCoreApplication::processEvents();
+            }
+            std::sort(samples.begin(),samples.end());
+            qInfo()<<"BENCH"<<label<<(samples.at(49)+samples.at(50))/2<<samples.at(94);
+        };
+        for (auto [n,a]: {std::pair(20,0),std::pair(1000,0),std::pair(1000,10000),std::pair(20,10000)}) {
+            auto setup = QString(R"JS((function(){
+                let make = i=>({id:i+1, space:0,url:'http://127.0.0.1:1/story/'+i, title:'Page '+i,
+                    home:'',folder:'',favorite:false,visited:Date.now()});
+                let t=[tabs[0]];for(let i=1;i<%1;i++) t.push(make(i));
+                let x=[];for(let k=0;k<%2;k++) x.push(make(k+%1));
+                tabs=t;archive=x;nextId=%1+%2+1;save();return !saveFailed;
+            })())JS").arg(n).arg(a);
+            QVERIFY(evaluate(w,setup).toBool());
+            QTest::qWait(350);
+            qInfo()<<"BENCH tabs archive bytes"<<n<<a<<browser.session.load().size();
+            const auto changes = evaluate(w,"visibleRows.structuralChanges").toInt();
+            bench("enqueue","(function(){current.visited++;writer.touch(current);return save(false)})()");
+            bench("commit","(function(){current.visited++;writer.touch(current);return save()})()");
+            bench("relabel","(function(){current.alias=String(current.visited++);touchTab(current);return rows.length>0})()");
+            QCOMPARE(evaluate(w,"visibleRows.structuralChanges").toInt(),changes);
+            QVERIFY(evaluate(w,"save()").toBool());
+            auto state = QJsonDocument::fromJson(browser.session.load().toUtf8()).object();
+            QCOMPARE(state["tabs"].toArray().size(),n);
+            QCOMPARE(state["archive"].toArray().size(),a);
+            QCOMPARE(state["tabs"].toArray().first().toObject()["alias"].toString(),
+                     evaluate(w,"current.alias").toString());
+        }
     }
 };
 

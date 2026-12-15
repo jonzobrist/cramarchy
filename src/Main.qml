@@ -2,6 +2,10 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtWebEngine
+import "sidebar"
+import "application"
+import "storage"
+import "engine"
 
 ApplicationWindow {
     id: win
@@ -10,7 +14,7 @@ ApplicationWindow {
     minimumWidth: 660
     minimumHeight: 400
     visible: true
-    title: (privateMode ? qsTr("Private · ") : "") + (current ? caption(current) + " · Cramarchy" : "Cramarchy")
+    title: { captionRevision; return (privateMode ? qsTr("Private · ") : "") + (current ? caption(current) + " · Cramarchy" : "Cramarchy") }
     color: theme.background
     palette.window: theme.background
     palette.windowText: theme.foreground
@@ -209,14 +213,7 @@ ApplicationWindow {
         copy[index] = value
         return copy
     }
-    function releasePage(t) {
-        const page = pages[t.id]
-        if (!page) return
-        if (cinema === page) fullscreen(page, false)
-        delete pages[t.id]
-        page.visible = false
-        page.destroy()
-    }
+    function releasePage(t) { tabHost.release(t.id) }
     function assignProfile(index, id) {
         if (!profiles[id] || !spaces[index] || (profileIds[index] || 0) === id) return
         for (const t of tabs) if (t.space === index) releasePage(t)
@@ -233,10 +230,25 @@ ApplicationWindow {
     }
     property int archiveHours: 12
     property bool resetPins: false
+    // Keys travel with their owners. The engine still uses legacy profile slots.
+    property var spaceKeys: [session.newIdentity()]
+    property var profileKeys: [session.newIdentity()]
+    function alignKeys(names, keys) {
+        const seen = new Set()
+        return names.map((_, i) => {
+            let key = Array.isArray(keys) ? keys[i] : null
+            if (typeof key !== "string" || !key || seen.has(key)) key = session.newIdentity()
+            seen.add(key)
+            return key
+        })
+    }
+    onSpacesChanged: if (spaces.length !== spaceKeys.length) spaceKeys = alignKeys(spaces, spaceKeys)
+    onProfilesChanged: if (profiles.length !== profileKeys.length) profileKeys = alignKeys(profiles, profileKeys)
     property var spaces: ["Personal"]
     property int space: 0
     property var tabs: []
-    property var pages: ({})
+    TabHost { id: tabHost; browser: win; factory: tabComponent; container: host }
+    readonly property var pages: tabHost.pages
     property var archive: []
     property var history: []
     property bool recovered: false
@@ -274,23 +286,33 @@ ApplicationWindow {
     property bool saveFailed: false
     property var left: null
     property var activePane: left
-    readonly property var current: tabs.find(t => t.id === selectedId)
+    readonly property var tabById: new Map(tabs.map(t => [t.id,t]))
+    readonly property var current: tabById.get(selectedId)
     readonly property var localTabs: tabs.filter(t => t.space === space)
+    readonly property string secondaryAddress: split ? safeUrl(right.view.url.toString()) : "about:blank"
+    property int captionRevision: 0
+    SidebarRows { id: visibleRows; browser: win }
+    SessionWriter { id: writer; browser: win }
+    TabCommands { browser: win }
 
     function caption(t) {
         return t.alias || t.title || (t.url === "about:blank" ? qsTr("New tab") : t.url)
+    }
+    function touchTab(t) {
+        if (!t) return
+        writer.touch(t)
+        visibleRows.touch(t.id)
+        if (t.id === selectedId) captionRevision++
+        if (ready) saveTimer.restart()
     }
     function changed() {
         tabs = tabs.slice()
         if (ready) saveTimer.restart()
     }
-    function save() {
+    function save(wait = true) {
         if (!ready || damaged || privateMode) return false
-        saveFailed = !session.save(JSON.stringify({
-            version: 1, spaces, space, profiles, profileIds, engines, palettes, downloadFolders, boosts, routes, providers, chatSearch, saverMode, keepHosts, quickLinks, littleMinutes, tabs, nextId, selectedId, archive, history, split, stacked, splitRatio,
-            searchEngine, archiveHours, resetPins, sidebar, sidebarWidth, desktopColors, sidebarRight, spaceIcons,
-            secondary: split ? safeUrl(right.view.url.toString()) : "about:blank"
-        }))
+        if (saveFailed) writer.invalidate()
+        saveFailed = !writer.write(wait)
         if (!saveFailed) saveTimer.stop()
         return !saveFailed
     }
@@ -335,43 +357,31 @@ ApplicationWindow {
     function selectTab(id) {
         if (peek.visible) peek.close()
         if (cinema && selectedId !== id) cinema.exitFullscreen()
-        let t = tabs.find(item => item.id === id)
+        let t = tabById.get(id)
         if (!t) return
-        if (current) current.visited = Date.now()
+        if (current) { current.visited = Date.now(); writer.touch(current) }
         space = t.space
         const point = t.sleep
         const restore = point && point.url === t.url && point.profile === (profileIds[t.space] || 0) &&
             Number.isFinite(point.x) && Number.isFinite(point.y) && point.zoom >= 0.25 && point.zoom <= 5
+        const page = tabHost.activate(t, profileIds[t.space] || 0, restore ? point : null)
+        if (!page) return
         if (point) delete t.sleep
-        if (pages[id]) {
-            if (restore) pages[id].resumePoint = point
-            pages[id].view.lifecycleState = WebEngineView.LifecycleState.Active
-        }
         selectedId = id
-        if (!pages[id]) {
-            let page = tabComponent.createObject(host, { tabId: id, accountId: profileIds[t.space] || 0 })
-            pages[id] = page
-            if (restore) {
-                page.resumePoint = point
-                page.view.zoomFactor = point.zoom
-            }
-            page.view.audioMuted = t.muted === true
-            page.view.url = safeUrl(t.url)
-        }
-        left = pages[id]
+        left = page
         if (t.folder && folded[space + "/" + t.folder]) {
             folded = Object.assign({}, folded, {[space + "/" + t.folder]: false})
         }
         Qt.callLater(revealSelected)
         left.focusPage()
         t.visited = Date.now()
-        changed()
+        touchTab(t)
     }
     function revealSelected() {
         if (!list.visible) return
         if (current?.favorite) list.positionViewAtBeginning()
         else {
-            const index = rows.findIndex(row => row.tab?.id === selectedId)
+            const index = visibleRows.positions.get(selectedId) ?? -1
             if (index >= 0) list.positionViewAtIndex(index, ListView.Contain)
         }
     }
@@ -405,6 +415,7 @@ ApplicationWindow {
             folders[remap[Number(key.slice(0, slash))] + key.slice(slash)] = folded[key]
         }
         folded = folders
+        spaceKeys = order.map(i => spaceKeys[i])
         spaces = order.map(i => spaces[i])
         space = currentSpace
         archive = archive.slice()
@@ -441,6 +452,8 @@ ApplicationWindow {
         space = remap(space)
         spaceIcons = spaces.map((_, i) => spaceIcon(i)).filter((_, i) => i !== source)
         folded = ({})
+        archive = archive.slice()
+        spaceKeys = spaceKeys.filter((_, i) => i !== source)
         spaces = spaces.filter((name, index) => index !== source)
         changed()
         if (!pages[selectedId]) selectTab(selectedId)
@@ -511,7 +524,7 @@ ApplicationWindow {
     function requestClose(t) {
         if (!t) return
         if (t.home || !pages[t.id]) closeTab(t)
-        else pages[t.id].askToClose()
+        else tabHost.requestClose(t.id)
     }
     function closeTab(t) {
         if (!t) return
@@ -520,22 +533,11 @@ ApplicationWindow {
             left.navigate(safeUrl(t.home))
             return
         }
-        if (t.url !== "about:blank") archive = [t].concat(archive).slice(0, session.archiveLimit)
-        tabs = tabs.filter(item => item.id !== t.id)
-        if (pages[t.id]) {
-            if (cinema === pages[t.id]) fullscreen(cinema, false)
-            pages[t.id].destroy()
-            delete pages[t.id]
-        }
-        if (selectedId === t.id) switchSpace(space)
-        changed()
+        commands.archive(t.id)
     }
     function restoreTab(id) {
-        const t = id === undefined ? archive[0] : archive.find(item => item.id === id)
-        if (!t) return
-        archive = archive.filter(item => item.id !== t.id)
-        tabs = tabs.concat([t])
-        selectTab(t.id)
+        const target = id === undefined ? archive[0]?.id : id
+        if (target !== undefined) commands.restore(target)
     }
     function toggleSplit() {
         if (cinema) cinema.exitFullscreen()
@@ -556,7 +558,7 @@ ApplicationWindow {
             if (state.version !== 1 || !Array.isArray(state.spaces) || !state.spaces.length
                 || !state.spaces.every(name => typeof name === "string" && name.length)
                 || !Array.isArray(state.tabs) || !Array.isArray(state.archive)
-                || !Number.isSafeInteger(state.nextId) || typeof state.split !== "boolean")
+                || !Number.isSafeInteger(state.nextId) || state.nextId > 2147483647 || typeof state.split !== "boolean")
                 return null
             if (state.profiles !== undefined && (!Array.isArray(state.profiles) || !state.profiles.length ||
                 !state.profiles.every(n => typeof n === "string" && n.trim()))) return null
@@ -625,6 +627,8 @@ ApplicationWindow {
                 if (Array.isArray(state.engines)) engines = state.engines.map(i => [0,1,2].includes(i) ? i : -1)
                 if (Array.isArray(state.palettes)) palettes = state.palettes.map(i => Number.isInteger(i) && colors[i] ? i : 0)
                 spaces = state.spaces
+                spaceKeys = alignKeys(spaces, state.spaceKeys)
+                profileKeys = alignKeys(profiles, state.profileKeys)
                 if (Array.isArray(state.routes)) routes = spaces.map((_, i) =>
                     Array.isArray(state.routes[i]) ? state.routes[i].filter(h => typeof h === "string" && h && session.routeHost(h) === h) : [])
                 if (typeof state.providers === "string" && !session.parseProviders(state.providers).error)
@@ -661,13 +665,11 @@ ApplicationWindow {
         onRestore: tabId => win.restoreTab(tabId)
         onClearArchive: {
             win.archive = []
-            win.save()
-            if (!session.clearBackup()) win.saveFailed = true
+            if (win.save() && !session.clearBackup()) win.saveFailed = true
         }
         onClearHistory: {
             win.history = win.history.filter(h => (h.account || 0) !== win.profileId)
-            win.save()
-            if (!session.clearBackup()) win.saveFailed = true
+            if (win.save() && !session.clearBackup()) win.saveFailed = true
         }
     }
     Preferences { id: preferences; browser: win; objectName: "preferences" }
@@ -692,7 +694,16 @@ ApplicationWindow {
             exitPrompt.open()
         } else { closeLittleWindows(); save() }
     }
-    Timer { id: saveTimer; interval: 300; onTriggered: win.save() }
+    Timer {
+        id: saveTimer
+        interval: 300
+        onTriggered: win.save(false)
+        onRunningChanged: {
+            if (running && !flushDeadline.running) flushDeadline.start()
+            else if (!running && !ready) flushDeadline.stop()
+        }
+    }
+    Timer { id: flushDeadline; interval: 2000; onTriggered: if (saveTimer.running) win.save(false) }
 
     Shortcut { sequence: "Escape"; enabled: !!win.cinema; onActivated: win.cinema.exitFullscreen() }
     Shortcut { sequence: "F9"; onActivated: win.readPage() }
@@ -756,9 +767,7 @@ ApplicationWindow {
         const tab = {id:nextId++, space:peek.origin, title:preview.view.title, url:preview.view.url.toString(),
                      favorite:false, folder:"", home:"", visited:Date.now()}
         peek.page = null
-        preview.parent = host
-        preview.tabId = tab.id
-        pages[tab.id] = preview
+        tabHost.attach(preview, tab.id)
         tabs = tabs.concat([tab])
         peek.close()
         selectTab(tab.id)
@@ -809,6 +818,7 @@ ApplicationWindow {
             paneProfile: win.profileFor(accountId)
             searchEngine: win.engineIndex
             onPageVisited: (address, pageTitle) => {
+                if (!stillAttached()) return
                 nextSleepProbe = 0
                 const point = resumePoint
                 resumePoint = null
@@ -816,14 +826,19 @@ ApplicationWindow {
                     view.runJavaScript("if(location.href===" + JSON.stringify(point.url) + ")window.scrollTo(" + point.x + "," + point.y + ")",1)
                 win.rememberPage(address, pageTitle, accountId)
             }
-            onFullscreenChangedByPage: enabled => win.fullscreen(tab, enabled)
+            function stillAttached() { return tabId < 0 ? peek.page === tab : tabHost.owns(tab) }
+            onFullscreenChangedByPage: enabled => { if (stillAttached()) win.fullscreen(tab, enabled) }
             visible: tabId < 0 || win.selectedId === tabId
             selected: win.activePane === tab
             onActivated: if (visible) win.activePane = tab
             view.settings.focusOnNavigationEnabled: false
-            onCloseRequested: tabId < 0 ? peek.close() : win.closeTab(win.tabs.find(t => t.id === tabId))
+            onCloseRequested: {
+                if (!stillAttached()) return
+                if (tabId < 0) peek.close()
+                else win.closeTab(win.tabById.get(tabId))
+            }
             onOpenLink: request => {
-                if (!visible || accountId !== win.profileId) return
+                if (!stillAttached() || !visible || accountId !== win.profileId) return
                 if (tabId > 0 && request.destination === WebEngineNewWindowRequest.InNewWindow &&
                     win.safeUrl(request.requestedUrl.toString()) !== "about:blank") {
                     win.showPeek(request.requestedUrl.toString(), request)
@@ -836,17 +851,17 @@ ApplicationWindow {
             Connections {
                 target: tab.view
                 function onUrlChanged() {
-                    const item = win.tabs.find(t => t.id === tab.tabId)
-                    if (item && win.pages[tab.tabId] === tab && win.ready) {
+                    const item = win.tabById.get(tab.tabId)
+                    if (item && tabHost.owns(tab) && win.ready) {
                         item.url = win.safeUrl(tab.view.url.toString())
-                        win.changed()
+                        win.touchTab(item)
                     }
                 }
                 function onTitleChanged() {
-                    const item = win.tabs.find(t => t.id === tab.tabId)
-                    if (item && win.pages[tab.tabId] === tab && item.url !== "about:blank") {
+                    const item = win.tabById.get(tab.tabId)
+                    if (item && tabHost.owns(tab) && item.url !== "about:blank") {
                         item.title = tab.view.title
-                        win.changed()
+                        win.touchTab(item)
                     }
                 }
             }
@@ -885,12 +900,11 @@ ApplicationWindow {
     function setMute(tab, mute) {
         tab.muted = mute
         if (pages[tab.id]) pages[tab.id].view.audioMuted = mute
-        changed()
+        touchTab(tab)
     }
     function unload(tab) {
         if (!tab || tab.id === selectedId || !pages[tab.id]) return
-        pages[tab.id].destroy()
-        delete pages[tab.id]
+        tabHost.release(tab.id)
         changed()
     }
     function jumpToTab(number) {
@@ -949,7 +963,7 @@ ApplicationWindow {
             tabName.forceActiveFocus()
             tabName.selectAll()
         }
-        onAccepted: { tab.alias = tabName.text.trim(); win.changed() }
+        onAccepted: { tab.alias = tabName.text.trim(); win.touchTab(tab) }
     }
     Dialog {
         id: unloadDialog
@@ -1023,7 +1037,7 @@ ApplicationWindow {
         MenuItem {
             text: qsTr("Restore page title")
             visible: !!actions.tabItem?.alias
-            onTriggered: { actions.tabItem.alias = ""; win.changed() }
+            onTriggered: { actions.tabItem.alias = ""; win.touchTab(actions.tabItem) }
         }
         MenuItem {
             text: qsTr("Peek")
@@ -1303,7 +1317,7 @@ ApplicationWindow {
                 clip: true
                 spacing: win.metric.spacing
                 boundsBehavior: Flickable.StopAtBounds
-                model: win.rows
+                model: visibleRows
                 ScrollBar.vertical: ScrollBar { width: 5 }
                 header: Column {
                     width: list.width
@@ -1365,7 +1379,9 @@ ApplicationWindow {
                 }
                 delegate: Rectangle {
                     id: row
-                    required property var modelData
+                    required property int index
+                    required property int rowRevision
+                    readonly property var modelData: win.rows[index] || ({})
                     readonly property var tab: modelData.tab
                     width: list.width
                     height: modelData.divider ? 19 : win.metric.height
@@ -1376,7 +1392,7 @@ ApplicationWindow {
                     HoverHandler { id: rowHover }
                     ToolTip.visible: rowHover.hovered && !!tab && tab.url !== "about:blank"
                     ToolTip.delay: 750
-                    ToolTip.text: tab ? win.caption(tab) + "\n" + session.siteName(tab.url) : ""
+                    ToolTip.text: { rowRevision; return tab ? win.caption(tab) + "\n" + session.siteName(tab.url) : "" }
                     Rectangle {
                         visible: !!row.modelData.divider
                         anchors.centerIn: parent
@@ -1428,7 +1444,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             font.pixelSize: win.metric.text
                             font.weight: row.modelData.folder ? Font.DemiBold : Font.Normal
-                            text: row.tab ? (row.tab.sleep ? "☾  " : "") + (row.tab.muted ? "🔇  " : "") + win.caption(row.tab) : row.modelData.folder || ""
+                            text: { row.rowRevision; return row.tab ? (row.tab.sleep ? "☾  " : "") + (row.tab.muted ? "🔇  " : "") + win.caption(row.tab) : row.modelData.folder || "" }
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
                             color: win.ink

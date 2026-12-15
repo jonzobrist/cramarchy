@@ -24,6 +24,7 @@ public:
         auto context = engine.rootContext();
         context->setContextProperty("transfer", &transfer);
         context->setContextProperty("privateMode", privateMode);
+        context->setContextProperty("commands", &commands);
         context->setContextProperty("session", &session);
         context->setContextProperty("theme", &theme);
         context->setContextProperty("leftProfile", &left);
@@ -34,6 +35,7 @@ public:
     // The views must be destroyed before their profiles.
     Theme theme;
     Transfer transfer;
+    Commands commands;
     Session session;
     QQuickWebEngineProfile left;
     QQuickWebEngineProfile right;

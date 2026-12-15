@@ -1,4 +1,6 @@
-# Cramarchy — 1.3.2 for ARM64
+# Cramarchy — 1.4.0-dev for ARM64
+
+[Try the new storage path in isolation and check system memory](STORAGE.md)
 
 [Read the behavior parity plan](PARITY.md)
 
@@ -8,7 +10,7 @@
 
 The sidebar organizes tabs by space. Existing spaces keep the original left profile. Use **Space settings and profiles** to create or assign another profile, pick a search engine and choose a gradient. Spaces assigned to one profile share site data. Split view uses an independent right profile. Profiles persist between launches. The default layout follows [Cra’s Mac reference](https://github.com/VictorKildahl/cra/blob/1f1e0beaf24f61591144e8392c03c66371cb9e95/docs/screenshots/cra.jpg). Choose **Settings → Browsing → Use Omarchy colors** to follow desktop colors.
 
-From the repository root, with CMake, libxml2, a C++ compiler, Swift 6.1.2 for Linux with its static standard library and LLD, llvm-objcopy on ARM64, Qt 6 D-Bus, Declarative and Qt WebEngine 6.10 or newer installed:
+From the repository root, with CMake, SQLite 3.38+ with JSON support, libxml2, a C++ compiler, Swift 6.1.2 for Linux with its static standard library and LLD, llvm-objcopy on ARM64, Qt 6 D-Bus, Declarative and Qt WebEngine 6.10 or newer installed:
 
 ```sh
 cmake -S . -B build

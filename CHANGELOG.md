@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0-dev · in progress
+
+- Added display-free doctor and system memory reports, plus an offline opt-in SQLite migration and rollback. See [storage and recovery](docs/STORAGE.md).
+- Moved ordinary page ownership into a Qt host, routed single-tab archive and restore through commands, and introduced persistent space and profile keys.
+- Update individual sidebar rows for title and mute changes. Queue routine SQLite updates and checkpoint a suspension before discarding its renderer.
+- Added a storage matrix, measured responsiveness, checked private launches during SQLite use and expanded the standalone Chromium extension control.
+
 ## 1.3.2 · launcher compatibility
 
 - Handle help and version without a display. Recognize Omarchy private flags before regular window handoff. Invalid launches fail without opening links.

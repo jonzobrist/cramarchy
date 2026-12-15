@@ -3,6 +3,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -105,6 +106,24 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0),
     state.write_text('{broken')
     with window(env, base+'/recovered'):
         wait(lambda: contains(state, '/current', '/recovered'))
+    run(offline, 'storage', 'migrate')
+    db = state.parent/'browser.db'
+
+    def saved_in_database():
+        with contextlib.closing(sqlite3.connect(db)) as con:
+            return any(json.loads(row[0])['url'] == base+'/sqlite'
+                       for row in con.execute('SELECT data FROM tabs'))
+
+    with window(env, base+'/sqlite'):
+        wait(saved_in_database)
+        run(offline, 'storage', 'rollback', expected=1)
+        with window(env, '--private', base+'/hidden'):
+            wait(lambda: '/hidden' in hits)
+        assert b'/hidden' not in db.read_bytes()
+    run(offline, 'storage', 'rollback')
+    assert contains(state, '/sqlite', '/current', '/recovered')
+    assert '/hidden' not in state.read_text()
+    print('PASS SQLite restart, private isolation, lock and rollback', flush=True)
     state.chmod(0o400)
     previous = state.read_bytes()
     with window(env, base+'/readonly'):

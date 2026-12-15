@@ -1,5 +1,9 @@
 <RCC><qresource prefix="/">
+  <file>engine/TabHost.qml</file>
   <file>Main.qml</file>
+  <file>sidebar/SidebarRows.qml</file>
+  <file>storage/SessionWriter.qml</file>
+  <file>application/TabCommands.qml</file>
   <file>LittleWindow.qml</file>
   <file>RouteEditor.qml</file>
   <file>SearchEditor.qml</file>

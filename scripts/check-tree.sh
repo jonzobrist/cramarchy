@@ -3,7 +3,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 scripts/update-cra-core.sh --check
 for script in bin/* scripts/*.sh core/*.sh; do bash -n "$script"; done
-git apply --check docs/reviews/1.3-benchmark.patch
+# The historical instrumentation targets v1.3.1. Shallow CI checkouts may lack that tag.
+patch=docs/reviews/1.3-benchmark.patch
+git apply --stat "$patch" >/dev/null
+if git rev-parse --verify -q refs/tags/v1.3.1 >/dev/null; then
+    base=$(mktemp -d)
+    trap 'rm -rf "$base"' EXIT
+    git archive v1.3.1 src/Main.qml tests/browser.cpp | tar -x -C "$base"
+    (cd "$base" && git apply --check -) <"$patch"
+fi
 python3 - <<'PY'
 import json, re
 from pathlib import Path

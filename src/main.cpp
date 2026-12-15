@@ -40,12 +40,21 @@ int main(int argc, char **argv)
 {
     QStringList args;
     for (int i = 1; i < argc; ++i) args.append(QString::fromLocal8Bit(argv[i]));
+    const QDir data(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation));
+    const bool legacy = data.exists("cra-omarchy") && !data.exists("cramarchy");
+    const auto command = Commands::parse(args);
+    if (command != Commands::Launch)
+        return Commands::execute(command, data.filePath(legacy ? "cra-omarchy" : "cramarchy"), args.contains("--json"));
     const auto launch = Launch::parse(args);
     switch (launch.action) {
     case Launch::Help:
         puts("Usage: cramarchy [--private] [--] [HTTP(S)-URL ...]\n"
              "  --private, --incognito, --private-window, --inprivate, --temporary-profile\n"
              "      Open a separate off-the-record window.\n"
+             "  doctor [--json]                Check session structure and storage mode\n"
+             "  memory status [--json]         Report system RAM and free swap\n"
+             "  storage migrate [--json]       Offline switch to experimental SQLite\n"
+             "  storage rollback [--json]      Offline return to JSON with current edits\n"
              "  -h, --help       Show help\n"
              "  -v, --version    Show version");
         return 0;
@@ -59,8 +68,6 @@ int main(int argc, char **argv)
     QtWebEngineQuick::initialize();
     QGuiApplication app(argc, argv);
     app.setApplicationVersion(CRAMARCHY_VERSION);
-    const QDir data(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation));
-    const bool legacy = data.exists("cra-omarchy") && !data.exists("cramarchy");
     app.setApplicationName(legacy ? "cra-omarchy" : "cramarchy");
     app.setApplicationDisplayName("Cramarchy");
     app.setDesktopFileName("cramarchy");

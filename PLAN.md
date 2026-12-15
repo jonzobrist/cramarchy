@@ -1,6 +1,6 @@
 # Cramarchy product and engineering plan
 
-**Baseline** — 1.3.1 on Omarchy aarch64, 15 December 2026. This plan uses release numbers to establish order. Dates and performance thresholds are provisional. Work is complete only where an implementation and evidence are recorded.
+**Launcher baseline** — 1.3.2 on Omarchy aarch64, 15 December 2026. This plan uses release numbers to establish order. Dates and performance thresholds are provisional. Work is complete only where an implementation and evidence are recorded.
 
 ## Product promise
 
@@ -57,6 +57,19 @@ Create src/application, src/storage, src/sidebar, src/browser, src/engine, src/m
 **Exit evidence** — A clean checkout builds, the installed launcher reports the same version as the source tag, a private launch leaves no regular history, and startup never silently replaces an unreadable session. Hold default-browser promotion until the launcher cases pass.
 
 ## 1.4 · application architecture and durable state
+
+### Implementation status · 1.4.0-dev
+
+| Area | Working now | Next gate |
+| --- | --- | --- |
+| Launcher and recovery | 1.3.2 handles private aliases, handoff, invalid arguments, read-only and damaged files | Keep the isolated process tests green on each package build |
+| Commands | Display-free doctor, memory status, migration and rollback. Archive and restore target tab IDs | Cover open, select, move, suspend and switch space. Define results, permissions, undo and retry behavior |
+| Sidebar | ID lookup, row updates, space and profile keys | Replace positional relationships, test drag, focus and scrolling under churn |
+| Engine | Qt tab creation, activation, Peek attachment, release and stale event guards | Fake-host tests, crash recovery, permission handling and a proof with Chromium-owned tabs |
+| Storage | Optional worker, incremental tab writes, archive transaction, validated import and reverse export | Normalize remaining sections, simulate disk-full and power loss, test all destructive batches |
+| Performance | Four fixture sizes and 100-sample timings in [storage results](docs/STORAGE.md) | Measure queue depth, frame times and real workloads at low memory |
+
+Keep JSON as the default and retain the 1.3.2 rollback build during this phase. Never launch an older binary against a migrated profile. Run the reverse export first.
 
 ### First pull requests
 
