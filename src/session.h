@@ -31,6 +31,8 @@ public:
         writable = lock.tryLock();
     }
 
+    bool usable() const { return ephemeral || writable; }
+
     // Numeric storage names are stable across display-name changes. Profiles
     // outlive all views and are created only when a space is actually used.
     Q_INVOKABLE QQuickWebEngineProfile *namedProfile(int index)
@@ -123,7 +125,12 @@ public:
             writable = false;
             return {};
         }
-        return QString::fromUtf8(file.readAll());
+        const auto bytes = file.readAll();
+        if (file.error() != QFileDevice::NoError || !(file.permissions() & QFileDevice::WriteUser)) {
+            writable = false;
+            qWarning("Session cannot be safely updated. Writes disabled.");
+        }
+        return QString::fromUtf8(bytes);
     }
 
     Q_INVOKABLE bool save(const QString &json)

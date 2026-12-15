@@ -1,44 +1,64 @@
+#include "application/launch.h"
 #include "browserwindow.h"
 #include <QDBusConnection>
-#include <QDBusInterface>
+#include <QDBusMessage>
 #include <QDBusReply>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QQuickWindow>
 #include <QtWebEngineQuick>
+#include <cstdio>
 
 class Launcher : public QObject {
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface", "org.cra.Omarchy")
 public:
-    explicit Launcher(QQuickWindow *target) : window(target) {}
-
+    void attach(QQuickWindow *target) {
+        window = target;
+        if (!queued.isEmpty()) openUrls(queued);
+        queued.clear();
+    }
 public slots:
     bool openUrls(const QStringList &urls)
     {
+        for (const auto &input : urls)
+            if (!Launch::web(input)) return false;
+        if (!window) { queued += urls; return true; }
         window->show();
         window->requestActivate();
-        for (const auto &input : urls) {
-            const QUrl url(input, QUrl::StrictMode);
-            if (!url.isValid() || url.host().isEmpty() ||
-                (url.scheme() != "https" && url.scheme() != "http"))
-                continue;
-            QMetaObject::invokeMethod(window, "externalLink", Q_ARG(QVariant, url.toString(QUrl::FullyEncoded)));
-        }
+        for (const auto &input : urls)
+            QMetaObject::invokeMethod(window, "externalLink",
+                Q_ARG(QVariant, QUrl(input).toString(QUrl::FullyEncoded)));
         return true;
     }
-
 private:
-    QQuickWindow *window;
+    QQuickWindow *window = nullptr;
+    QStringList queued;
 };
 
 int main(int argc, char **argv)
 {
+    QStringList args;
+    for (int i = 1; i < argc; ++i) args.append(QString::fromLocal8Bit(argv[i]));
+    const auto launch = Launch::parse(args);
+    switch (launch.action) {
+    case Launch::Help:
+        puts("Usage: cramarchy [--private] [--] [HTTP(S)-URL ...]\n"
+             "  --private, --incognito, --private-window, --inprivate, --temporary-profile\n"
+             "      Open a separate off-the-record window.\n"
+             "  -h, --help       Show help\n"
+             "  -v, --version    Show version");
+        return 0;
+    case Launch::Version: puts("Cramarchy " CRAMARCHY_VERSION); return 0;
+    case Launch::Invalid:
+        fputs("Invalid option or address. Use cramarchy --help.\n", stderr);
+        return 2;
+    case Launch::Open: break;
+    }
+
     QtWebEngineQuick::initialize();
     QGuiApplication app(argc, argv);
-    app.setApplicationVersion("1.3.1");
-    // Qt uses the application name for both WebEngine and sidebar storage.
-    // Keep existing profiles in place, including their cookies and cache.
+    app.setApplicationVersion(CRAMARCHY_VERSION);
     const QDir data(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation));
     const bool legacy = data.exists("cra-omarchy") && !data.exists("cramarchy");
     app.setApplicationName(legacy ? "cra-omarchy" : "cramarchy");
@@ -46,28 +66,26 @@ int main(int argc, char **argv)
     app.setDesktopFileName("cramarchy");
     app.setWindowIcon(QIcon(":/cramarchy.svg"));
 
-    // Share the bus name with older versions to avoid concurrent profile writers.
+    // Publish the object before claiming the name. A concurrent caller can
+    // reach us during engine startup, before the window is ready.
     const QString service = "org.cra.Omarchy";
-    auto urls = app.arguments().mid(1);
-    const bool privateMode = urls.removeAll("--private") > 0;
+    Launcher launcher;
     auto bus = QDBusConnection::sessionBus();
-    if (!privateMode && bus.isConnected() && !bus.registerService(service)) {
-        QDBusInterface running(service, "/Browser", service, bus);
-        QDBusReply<bool> result = running.call("openUrls", urls);
-        if (!result.isValid())
-            qWarning() << result.error().message();
-        return result.isValid() && result.value() ? 0 : 1;
+    if (!launch.ephemeral && bus.isConnected()) {
+        if (!bus.registerObject("/Browser", &launcher, QDBusConnection::ExportAllSlots)) return 1;
+        if (!bus.registerService(service)) {
+            auto call = QDBusMessage::createMethodCall(service, "/Browser", service, "openUrls");
+            call << launch.urls;
+            QDBusReply<bool> result = bus.call(call);
+            if (!result.isValid()) qWarning() << result.error().message();
+            return result.isValid() && result.value() ? 0 : 1;
+        }
     }
-
-    BrowserWindow browser(privateMode);
+    BrowserWindow browser(launch.ephemeral);
     auto window = qobject_cast<QQuickWindow *>(browser.engine.rootObjects().value(0));
-    if (!window)
-        return 1;
-    Launcher launcher(window);
-    if (!privateMode && bus.isConnected() && !bus.registerObject("/Browser", &launcher, QDBusConnection::ExportAllSlots))
-        return 1;
-    if (!urls.isEmpty())
-        launcher.openUrls(urls);
+    if (!window) return 1;
+    launcher.attach(window);
+    if (!launch.urls.isEmpty()) launcher.openUrls(launch.urls);
     return app.exec();
 }
 

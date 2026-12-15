@@ -1,4 +1,4 @@
-# Cramarchy — 1.3.1 for ARM64
+# Cramarchy — 1.3.2 for ARM64
 
 [Read the behavior parity plan](PARITY.md)
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.2 · launcher compatibility
+
+- Handle help and version without a display. Recognize Omarchy private flags before regular window handoff. Invalid launches fail without opening links.
+- Test concurrent launches, unavailable D-Bus, legacy and current data roots, read-only sessions and interrupted saves with isolated browser processes.
+
 ## 1.3.1 · standalone baseline
 
 - Established the independent ARM64 Linux source tree and Cramarchy icon.

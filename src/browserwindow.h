@@ -14,6 +14,10 @@ public:
           left(privateMode ? QQuickWebEngineProfile() : QQuickWebEngineProfile(QStringLiteral("left"))),
           right(privateMode ? QQuickWebEngineProfile() : QQuickWebEngineProfile(QStringLiteral("right")))
     {
+        if (!session.usable()) {
+            qWarning("Profile locked or data directory unavailable. Refusing a second writer.");
+            return;
+        }
         for (auto profile : {&left, &right})
             profile->setPersistentPermissionsPolicy(QQuickWebEngineProfile::PersistentPermissionsPolicy::AskEveryTime);
         session.watchExtensions(&left);

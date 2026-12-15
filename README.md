@@ -4,7 +4,7 @@
 
 A keyboard-first browser for Omarchy and ARM64 Linux. Organize work in spaces, keep profiles separate and suspend idle tabs on a memory-constrained laptop. Inspired by Arc and built with selected [CraCore](core/README.md) components from [Cra](https://github.com/VictorKildahl/cra).
 
-**1.3.1 · experimental.** This independent baseline uses Qt WebEngine. Chrome extension support is incomplete. Keep a backup before importing real data. Neither a GitHub checkout nor building the project changes the default browser.
+**1.3.2 · experimental.** This independent baseline uses Qt WebEngine. Chrome extension support is incomplete. Keep a backup before importing real data. Neither a GitHub checkout nor building the project changes the default browser.
 
 [Roadmap](PLAN.md) · [User guide](docs/USAGE.md) · [Feature inventory](docs/features.html) · [Engine findings](docs/ENGINE-COMPATIBILITY.md) · [Contributing](CONTRIBUTING.md)
 
@@ -28,6 +28,6 @@ The isolated test wrapper requires Sway with headless pixman support, a user run
 - **Ctrl+T** searches commands, tabs and spaces. Type a site and press Tab for a scoped search.
 - **Shift+Esc** opens the task manager. Adaptive suspension is opt-in. Reloading a page can lose unsaved work.
 - **Ctrl+,** opens settings. **F1** shows the running version and shortcuts.
-- **Ctrl+Shift+N** opens a private window. The 1.3.1 command-line flag is `--private`. Omarchy launcher flag compatibility is tracked in the roadmap.
+- **Ctrl+Shift+N** opens a private window. The launcher accepts `--private`, `--incognito`, `--private-window`, `--inprivate` and `--temporary-profile`. Use `cramarchy --help` or `--version` without a running display.
 
 The application is MIT licensed. See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).

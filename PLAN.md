@@ -15,7 +15,7 @@ The first hardware target is a 16 GiB Apple Silicon laptop running Omarchy with 
 - [x] Opt-in adaptive suspension. A suspended page reloads. The session stores address, account reference, zoom and position. Unsaved web application state can be lost.
 - [x] Local Swift, Qt and portal suites and a Chromium extension control. The control exposes a missing tabs API in the current Qt host. See [engine findings](docs/ENGINE-COMPATIBILITY.md).
 - [ ] Demonstrate equivalent behavior against running Mac references. The [desktop inventory](docs/features.html) tracks 267 workflows, separately from 157 Cra commands, 267 settings and 99 mobile comparisons. The 1.3.1 desktop snapshot has 63 locally verified, 37 implemented, 43 partial, 111 missing and 13 unverified. Local verification alone cannot establish parity.
-- [ ] Resolve the known Omarchy private flag and help probe mismatch before promoting Cramarchy as the system default. Public release and Omarchy package acceptance remain separate decisions.
+- [x] Resolve the known Omarchy private flag and help probe mismatch before promoting Cramarchy as the system default. Public release and Omarchy package acceptance remain separate decisions.
 
 ## Decision order
 
