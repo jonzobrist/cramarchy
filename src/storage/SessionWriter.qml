@@ -43,6 +43,24 @@ QtObject {
     function snapshot() {
         return JSON.stringify(Object.assign(metadata(), {tabs:browser.tabs, archive:browser.archive, history:browser.history}))
     }
+    function checkpoint(change) {
+        const state = Object.assign(metadata(), change)
+        const tabs = state.tabs ?? browser.tabs
+        const archive = state.archive ?? browser.archive
+        const history = state.history ?? browser.history
+        delete state.tabs
+        delete state.archive
+        delete state.history
+        const ok = session.sqlite ?
+            session.persist(JSON.stringify(state), JSON.stringify(tabs),
+                            archiveDirty || change.archive !== undefined ? JSON.stringify(archive) : "",
+                            historyDirty || change.history !== undefined ? JSON.stringify(history) : "",
+                            "", true) :
+            session.save(JSON.stringify(Object.assign(state, {tabs, archive, history})))
+        if (ok) updates.clear()
+        else invalidate()
+        return ok
+    }
     function write(wait) {
         if (!session.sqlite) {
             updates.clear()

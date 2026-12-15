@@ -293,7 +293,15 @@ ApplicationWindow {
     property int captionRevision: 0
     SidebarRows { id: visibleRows; browser: win }
     SessionWriter { id: writer; browser: win }
-    TabCommands { browser: win }
+    TabCommands { id: tabCommands; browser: win }
+    function checkpoint(change) {
+        if (privateMode) return true
+        if (!ready || damaged) return false
+        saveFailed = !writer.checkpoint(change)
+        if (!saveFailed) saveTimer.stop()
+        return !saveFailed
+    }
+    function suspendIdle(id = undefined) { return tabCommands.dispatch("tab.suspend", {id}) }
 
     function caption(t) {
         return t.alias || t.title || (t.url === "about:blank" ? qsTr("New tab") : t.url)
@@ -311,6 +319,12 @@ ApplicationWindow {
     }
     function save(wait = true) {
         if (!ready || damaged || privateMode) return false
+        // Keep dirty roles in memory while the one asynchronous write drains.
+        // Critical checkpoints always wait for the worker, even during a burst.
+        if (!wait && session.writePending()) {
+            saveTimer.restart()
+            return true
+        }
         if (saveFailed) writer.invalidate()
         saveFailed = !writer.write(wait)
         if (!saveFailed) saveTimer.stop()
@@ -354,7 +368,8 @@ ApplicationWindow {
         archive = old.sort((a,b) => b.visited - a.visited).concat(archive).slice(0, session.archiveLimit)
         tabs = tabs.filter(t => !expired(t))
     }
-    function selectTab(id) {
+    function selectTab(id) { return tabCommands.dispatch("tab.select", {id}) }
+    function activateTab(id) {
         if (peek.visible) peek.close()
         if (cinema && selectedId !== id) cinema.exitFullscreen()
         let t = tabById.get(id)
@@ -376,6 +391,7 @@ ApplicationWindow {
         left.focusPage()
         t.visited = Date.now()
         touchTab(t)
+        return true
     }
     function revealSelected() {
         if (!list.visible) return
@@ -386,16 +402,10 @@ ApplicationWindow {
         }
     }
     function newTab(url) {
-        let t = { id: nextId++, space, url: safeUrl(url), title: "", home: "", folder: "",
-                  favorite: false, visited: Date.now() }
-        tabs = tabs.concat([t])
-        selectTab(t.id)
+        return tabCommands.dispatch("tab.open", {url:safeUrl(String(url))})
     }
     function switchSpace(index) {
-        space = index
-        const last = localTabs.slice().sort((a,b) => b.visited - a.visited)[0]
-        if (last) selectTab(last.id)
-        else newTab("about:blank")
+        return tabCommands.dispatch("space.switch", {spaceKey:spaceKeys[index]})
     }
     function reorderSpace(from, to) {
         if (from === to || !spaces[from] || !spaces[to]) return
@@ -422,59 +432,17 @@ ApplicationWindow {
         changed()
     }
     function removeSpace(source) {
-        if (spaces.length < 2 || !spaces[source]) return
-        const target = source > 0 ? source - 1 : 1
-        const removed = tabs.filter(t => t.space === source)
-        for (const tab of removed) releasePage(tab)
-        archive = removed.filter(t => t.url !== "about:blank").concat(archive).slice(0, session.archiveLimit)
-        tabs = tabs.filter(t => t.space !== source)
-        routes = replaceAt(routes, source, [])
-        if (space === source) switchSpace(target)
-        mergeSpace(source, target)
-        archive = archive.slice()
+        return tabCommands.dispatch("space.remove", {sourceKey:spaceKeys[source],
+                                                     spaceKey:spaceKeys[source > 0 ? source-1 : 1]})
     }
     function mergeSpace(source, destination) {
-        if (source === destination || !spaces[source] || !spaces[destination]) return
-        const remap = index => {
-            if (index === source) index = destination
-            return index > source ? index - 1 : index
-        }
-        const crossing = (profileIds[source] || 0) !== (profileIds[destination] || 0)
-        for (const tab of tabs.concat(archive)) {
-            if (crossing && tab.space === source) releasePage(tab)
-            tab.space = remap(tab.space)
-        }
-        routes = spaces.map((_, i) => i === destination ?
-            (routes[i] || []).concat(routes[source] || []) : routes[i] || []).filter((_, i) => i !== source)
-        profileIds = profileIds.filter((_, i) => i !== source)
-        engines = engines.filter((_, i) => i !== source)
-        palettes = palettes.filter((_, i) => i !== source)
-        space = remap(space)
-        spaceIcons = spaces.map((_, i) => spaceIcon(i)).filter((_, i) => i !== source)
-        folded = ({})
-        archive = archive.slice()
-        spaceKeys = spaceKeys.filter((_, i) => i !== source)
-        spaces = spaces.filter((name, index) => index !== source)
-        changed()
-        if (!pages[selectedId]) selectTab(selectedId)
+        return tabCommands.dispatch("space.merge", {sourceKey:spaceKeys[source], spaceKey:spaceKeys[destination]})
     }
     function moveTab(tab, index) {
-        if (!tab || tab.space === index) return
-        if ((profileIds[tab.space] || 0) !== (profileIds[index] || 0)) releasePage(tab)
-        tab.space = index
-        changed()
-        if (tab.id === selectedId) switchSpace(space)
+        return tabCommands.dispatch("tab.move", {id:tab?.id, spaceKey:spaceKeys[index]})
     }
     function archiveToday(keepId = -1) {
-        const removed = localTabs.filter(t => !t.home && t.id !== keepId)
-        const ids = new Set(removed.map(t => t.id))
-        if (!ids.size) return
-        const ordered = removed.filter(t => t.url !== "about:blank").sort((a,b) => b.visited - a.visited)
-        archive = ordered.concat(archive).slice(0, session.archiveLimit)
-        for (const t of removed) releasePage(t)
-        tabs = tabs.filter(t => !ids.has(t.id))
-        if (ids.has(selectedId)) switchSpace(space)
-        changed()
+        return tabCommands.dispatch("today.archive", {keepId})
     }
     function resetPinsInSpace() {
         for (const t of localTabs) {
@@ -533,11 +501,11 @@ ApplicationWindow {
             left.navigate(safeUrl(t.home))
             return
         }
-        commands.archive(t.id)
+        return tabCommands.dispatch("tab.archive", {id:t.id})
     }
     function restoreTab(id) {
         const target = id === undefined ? archive[0]?.id : id
-        if (target !== undefined) commands.restore(target)
+        if (target !== undefined) return tabCommands.dispatch("tab.restore", {id:target})
     }
     function toggleSplit() {
         if (cinema) cinema.exitFullscreen()
@@ -664,12 +632,17 @@ ApplicationWindow {
         onVisit: url => win.newTab(url)
         onRestore: tabId => win.restoreTab(tabId)
         onClearArchive: {
-            win.archive = []
-            if (win.save() && !session.clearBackup()) win.saveFailed = true
+            if (win.checkpoint({archive:[]})) {
+                win.archive = []
+                if (!session.clearBackup()) win.saveFailed = true
+            }
         }
         onClearHistory: {
-            win.history = win.history.filter(h => (h.account || 0) !== win.profileId)
-            if (win.save() && !session.clearBackup()) win.saveFailed = true
+            const retained = win.history.filter(h => (h.account || 0) !== win.profileId)
+            if (win.checkpoint({history:retained})) {
+                win.history = retained
+                if (!session.clearBackup()) win.saveFailed = true
+            }
         }
     }
     Preferences { id: preferences; browser: win; objectName: "preferences" }
@@ -1733,7 +1706,7 @@ ApplicationWindow {
                 [qsTr("Site Search Shortcuts"), () => editSearch()],
                 [qsTr("Delete Space"), () => { if (spaces.length > 1) deleteSpace.open() }],
                 [qsTr("Task Manager · Memory Saver and Power Saving"), () => showTasks()],
-                [qsTr("Suspend Idle Tabs Now"), () => { showTasks(); if (adaptive.enabled) adaptive.sweep(true) }],
+                [qsTr("Suspend Idle Tabs Now"), () => { showTasks(); if (adaptive.enabled) suspendIdle() }],
                 [qsTr("Reader"), () => readPage()],
                 [qsTr("Capture Region"), () => captureRegion()],
                 [qsTr("New Space"), () => naming.start(null)],

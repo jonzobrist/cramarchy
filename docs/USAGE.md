@@ -73,7 +73,7 @@ In Ctrl+T, type **github** and press Tab to search GitHub. Press Backspace in th
 
 ### Adaptive memory saver
 
-Press **Shift+Esc** and choose **Adaptive · save to disk and suspend**. Use **Suspend idle tabs now** for an immediate pass over up to 12 eligible tabs. Enter exact host names under **Keep active** and click **Apply** to exclude important sites. The default remains **Keep loaded**. The existing timed freeze and unload modes are still available.
+Press **Shift+Esc** and choose **Adaptive · save to disk and suspend**. Use the **Suspend** button beside an eligible background page to check just that tab. The same draft, media and site protections apply. Use **Suspend idle tabs now** for an immediate pass over up to 12 eligible tabs. Enter exact host names under **Keep active** and click **Apply** to exclude important sites. The default remains **Keep loaded**. The existing timed freeze and unload modes are still available.
 
 Adaptive mode checks Linux MemAvailable every 10 seconds. The time limits are minimum intervals since the last visit. Automatic passes process older background tabs first.
 

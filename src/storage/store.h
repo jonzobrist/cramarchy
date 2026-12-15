@@ -1,5 +1,6 @@
 #pragma once
 #include <QByteArray>
+#include <atomic>
 #include <QThread>
 #include <QObject>
 #include <QString>
@@ -18,12 +19,16 @@ public:
     bool write(Change change, bool wait);
     static bool migrate(const QString &directory, bool rollback);
     static bool inspect(const QString &directory);
+    bool truncateJournal();
+    bool busy() const { return pending.load(); }
+    static bool unsupported(const QByteArray &bytes);
     static bool valid(const QByteArray &bytes);
     static bool active(const QString &directory);
 signals:
     void writeFailed();
 private:
     struct Worker;
+    std::atomic<bool> pending{false};
     Worker *worker;
     QThread thread;
 };

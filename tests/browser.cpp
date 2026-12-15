@@ -18,6 +18,15 @@
 
 class BrowserTest : public QObject {
     Q_OBJECT
+    static QQuickItem *visibleItem(QQuickItem *parent, const QString &name)
+    {
+        if (!parent->isVisible()) return nullptr;
+        if (parent->objectName()==name) return parent;
+        for (auto child : parent->childItems())
+            if (auto item=visibleItem(child,name)) return item;
+        return nullptr;
+    }
+
     static bool readyForKeys(QQuickWindow *window)
     {
         if (!QTest::qWaitForWindowExposed(window))
@@ -372,10 +381,12 @@ private slots:
             const int before = rendererKiB();
             QElapsedTimer suspend;
             evaluate(w,"keepHosts=['127.0.0.1']; adaptive.sweep(true)");
+            QVERIFY(!evaluate(w,QString("suspendIdle(%1).ok").arg(id)).toBool());
             QCOMPARE(evaluate(w, "adaptive.outstanding").toInt(), 0);
             evaluate(w,"keepHosts=[]; adaptive.sweep(false,Date.now()+130000,4096)");
             QCOMPARE(evaluate(w, "adaptive.outstanding").toInt(), 0);
             QVERIFY(evaluate(w,"save()").toBool());
+            QTRY_VERIFY(evaluate(w,QString("tasks.loaded.some(t=>t.id===%1)").arg(id)).toBool());
             suspend.start();
             evaluate(w,"adaptive.sweep(false,Date.now()+11000,900)");
             QCOMPARE(evaluate(w,"adaptive.outstanding").toInt(),1);
@@ -400,7 +411,13 @@ private slots:
             QCOMPARE(evaluate(w,view+".lifecycleState").toInt(),0);
             evaluate(w, "newTab('about:blank')");
             QTRY_VERIFY(evaluate(w,view+".recommendedState > 0").toBool());
-            evaluate(w, "adaptive.sweep(true)");
+            evaluate(w,"showTasks()");
+            QTRY_VERIFY(evaluate(w,"tasks.opened").toBool());
+            const auto buttonName = QString("suspendTab-%1").arg(id);
+            auto button = [&]{ return visibleItem(w->contentItem(),buttonName); };
+            QTRY_VERIFY(button() && button()->isEnabled() && button()->width()>0);
+            const auto center = button()->mapToScene(button()->boundingRect().center()).toPoint();
+            QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,center);
             QTRY_COMPARE(evaluate(w,view+".lifecycleState").toInt(),2);
         }
         BrowserWindow next;
@@ -942,6 +959,41 @@ private slots:
         QTRY_COMPARE(evaluate(window, "left.view.title").toString(), "left");
     }
 
+    void commandTargetsAndRetries()
+    {
+        BrowserWindow browser;
+        auto w = browser.engine.rootObjects().value(0);
+        QVERIFY(w);
+        const QString open = "tabCommands.dispatch('tab.open',{url:'http://127.0.0.1:1/retry'},'request1')";
+        QVERIFY(evaluate(w,open+".ok").toBool());
+        const auto original = evaluate(w,open+".id").toInt();
+        QCOMPARE(evaluate(w,"tabs.length").toInt(),2);
+        QCOMPARE(evaluate(w,"tabCommands.dispatch('tab.select',{id:1},'request1').error").toString(),
+                 QString("request_conflict"));
+        QCOMPARE(evaluate(w,"tabCommands.dispatch('tab.open',{url:'file:///denied'}).error").toString(),
+                 QString("invalid_url"));
+        QCOMPARE(evaluate(w,"tabCommands.dispatch('tab.select',{id:'1'}).error").toString(),
+                 QString("missing_tab"));
+        QCOMPARE(evaluate(w,"tabCommands.dispatch('tab.suspend').error").toString(),QString("disabled"));
+        evaluate(w,"spaces=spaces.concat(['Other'])");
+        auto key = evaluate(w,"spaceKeys[1]").toString();
+        evaluate(w,"reorderSpace(1,0)");
+        const auto move = QString("tabCommands.dispatch('tab.move',{id:%1,spaceKey:'%2'},'request2')")
+                          .arg(original).arg(key);
+        QVERIFY(evaluate(w,move+".ok").toBool());
+        QCOMPARE(evaluate(w,"space").toInt(),1);
+        QVERIFY(evaluate(w,QString("tabCommands.dispatch('space.switch',{spaceKey:'%1'}).ok").arg(key)).toBool());
+        QCOMPARE(evaluate(w,"selectedId").toInt(),original);
+        QVERIFY(evaluate(w,"removeSpace(0).ok").toBool());
+        QCOMPARE(evaluate(w,QString("tabCommands.dispatch('space.switch',{spaceKey:'%1'}).error").arg(key)).toString(),
+                 QString("missing_space"));
+        QCOMPARE(evaluate(w,"archive.length").toInt(),1);
+        QVERIFY(evaluate(w,"restoreTab().ok").toBool());
+        QCOMPARE(evaluate(w,"selectedId").toInt(),original);
+        QCOMPARE(evaluate(w,"tabs.length").toInt(),2);
+        QVERIFY(!browser.session.load().contains("request1"));
+    }
+
     void sqliteRoundTrip()
     {
         const auto dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
@@ -983,7 +1035,26 @@ private slots:
             QCOMPARE(evaluate(w,"archive.length").toInt(),0);
             QCOMPARE(evaluate(w,"current.alias").toString(),QString("before"));
             QVERIFY(browser.session.load().contains("before"));
+            const auto activeView = evaluate(w,"left.view").value<QObject *>();
+            QVERIFY(activeView);
+            const auto before = browser.session.load();
+            for (const auto &operation : {"archiveToday()", "removeSpace(space)"}) {
+                QCOMPARE(evaluate(w,QString(operation)+".error").toString(),QString("save_failed"));
+                QCOMPARE(evaluate(w,"left.view").value<QObject *>(),activeView);
+                QCOMPARE(evaluate(w,"spaceKeys[1]").toString(),identity);
+                QCOMPARE(evaluate(w,"tabs.length").toInt(),2);
+                QCOMPARE(evaluate(w,"archive.length").toInt(),0);
+                QCOMPARE(browser.session.load(),before);
+            }
             QVERIFY(sql("DROP TRIGGER deny_archive"));
+            QVERIFY(sql("BEGIN IMMEDIATE"));
+            for (const auto &operation : {"mergeSpace(1,0)", "moveTab(current,0)"}) {
+                QCOMPARE(evaluate(w,QString(operation)+".error").toString(),QString("save_failed"));
+                QCOMPARE(evaluate(w,"spaceKeys[1]").toString(),identity);
+                QCOMPARE(evaluate(w,"current.space").toInt(),1);
+                QCOMPARE(evaluate(w,"left.view").value<QObject *>(),activeView);
+            }
+            QVERIFY(sql("ROLLBACK"));
             QVERIFY(evaluate(w,"save()").toBool());
             evaluate(w,"closeTab(current)");
             QCOMPARE(evaluate(w,"archive.length").toInt(),1);
@@ -996,11 +1067,34 @@ private slots:
             evaluate(w,"restoreTab()");
             QCOMPARE(evaluate(w,"tabs.length").toInt(),2);
             const auto before = evaluate(w,"visibleRows.structuralChanges").toInt();
+            QVERIFY(evaluate(w,R"JS((function() {
+                for (let i=0; i<150; ++i) {
+                    current.alias = "queued-" + i
+                    touchTab(current)
+                    if (!save(false)) return false
+                }
+                return true
+            })())JS").toBool());
+            QTRY_VERIFY_WITH_TIMEOUT(browser.session.load().contains("queued-149"),4000);
             evaluate(w,"current.alias='saved edit'");
             evaluate(w,"touchTab(current)");
             QVERIFY(evaluate(w,"save(false)").toBool());
             QCOMPARE(evaluate(w,"visibleRows.structuralChanges").toInt(),before);
             QVERIFY(browser.session.load().contains("saved edit"));
+            const auto wal = dir+"/browser.db-wal";
+            evaluate(w,"rememberPage('https://erase.example/test','EraseMarkerForTest')");
+            QVERIFY(evaluate(w,"save()").toBool());
+            QVERIFY(QFileInfo(wal).size()>0);
+            QVERIFY(browser.session.load().contains("EraseMarkerForTest"));
+            evaluate(w,"library.clearHistory()");
+            QVERIFY(!evaluate(w,"saveFailed").toBool());
+            QVERIFY(!browser.session.load().contains("EraseMarkerForTest"));
+            QVERIFY(!QFile::exists(dir+"/sidebar.json"));
+            QVERIFY(!QFile::exists(dir+"/sidebar.json.bak"));
+            QCOMPARE(QFileInfo(wal).size(),0);
+            QFile mainDb(dir+"/browser.db");
+            QVERIFY(mainDb.open(QIODevice::ReadOnly));
+            QVERIFY(!mainDb.readAll().contains("EraseMarkerForTest"));
         }
         QVERIFY(Store::migrate(dir,true));
         BrowserWindow browser;
@@ -1033,6 +1127,11 @@ private:
             QQmlExpression expr(qmlContext(w),w,code);
             QList<double> samples;
             for(int i=0;i<103;++i){
+                // Exclude worker drain time without accidentally measuring a
+                // coalesced timer restart instead of a genuine queue submission.
+                QDeadlineTimer drain(5000);
+                while (browser.session.writePending() && !drain.hasExpired()) QThread::usleep(100);
+                QVERIFY(!browser.session.writePending());
                 QElapsedTimer timer;
                 timer.start();
                 auto v=expr.evaluate();

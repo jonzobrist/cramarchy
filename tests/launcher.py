@@ -119,7 +119,8 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0),
         run(offline, 'storage', 'rollback', expected=1)
         with window(env, '--private', base+'/hidden'):
             wait(lambda: '/hidden' in hits)
-        assert b'/hidden' not in db.read_bytes()
+        assert (state.parent/'browser.db-wal').exists()
+        assert all(b'/hidden' not in part.read_bytes() for part in state.parent.glob('browser.db*'))
     run(offline, 'storage', 'rollback')
     assert contains(state, '/sqlite', '/current', '/recovered')
     assert '/hidden' not in state.read_text()
@@ -131,6 +132,14 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0),
         time.sleep(.6)
         assert previous == state.read_bytes()
     state.chmod(0o600)
+    backup.write_bytes(previous)
+    future = json.loads(previous)
+    future['version'] = 999
+    state.write_text(json.dumps(future))
+    with window(env, base+'/newer'):
+        wait(lambda: '/newer' in hits)
+        time.sleep(.6)
+        assert json.loads(state.read_text()) == future and backup.read_bytes() == previous
     state.write_text('{damaged')
     backup.write_text('{also damaged')
     with window(env, base+'/damaged'):

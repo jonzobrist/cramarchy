@@ -91,3 +91,99 @@ with tempfile.TemporaryDirectory() as directory:
     assert (folder/'storage.sqlite').exists()
     assert json.loads(path.read_text()) == state
     print('Rejected invalid records, interrupted migration and incompatible schema')
+
+
+# Cause real short writes in a child without filling the host filesystem.
+def limited_write(verb):
+    import resource
+    import signal
+
+    def limit():
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (32768, 32768))
+
+    result = subprocess.run([exe, 'storage', verb, '--json'], env=env,
+                            preexec_fn=limit, timeout=15, capture_output=True)
+    assert result.returncode == 1 and not json.loads(result.stdout)['ok'], result
+
+
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    env = dict(os.environ, XDG_DATA_HOME=directory, QT_QPA_PLATFORM='invalid')
+    folder = root/'cramarchy'
+    folder.mkdir()
+    path = folder/'sidebar.json'
+    marker = folder/'storage.sqlite'
+    db = folder/'browser.db'
+    backup = folder/'sidebar.json.bak'
+    backup.write_text(json.dumps(state))
+    path.write_text(json.dumps(dict(state, version=2)))
+    command('storage', 'migrate', success=False)
+    assert not marker.exists() and not db.exists()
+    path.write_bytes(backup.read_bytes())
+    original = path.read_bytes()
+    limited_write('migrate')
+    assert not marker.exists() and not db.exists() and path.read_bytes() == original
+    assert not (folder/'browser.db.candidate').exists()
+    assert not (folder/"browser.db.candidate-journal").exists()
+    command('storage', 'migrate')
+    limited_write('rollback')
+    assert marker.exists() and db.exists() and path.read_bytes() == original
+    assert command('doctor')['storage'] == 'sqlite'
+
+    # Force a dirty-page spill, then exit without closing SQLite. The next
+    # read/write open must recover the pre-transaction data from the hot journal.
+    subprocess.run([sys.executable, '-c', """
+import os, sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute("PRAGMA cache_size=5")
+con.execute("BEGIN IMMEDIATE")
+con.execute("UPDATE sections SET data=zeroblob(2000000) WHERE kind=2")
+assert os.path.getsize(sys.argv[1]+'-journal') > 512
+os._exit(0)
+""", str(db)], check=True, timeout=15)
+    assert (folder/'browser.db-journal').exists()
+    command('storage', 'rollback')
+    assert json.loads(path.read_text()) == state
+    print('Recovered after interrupted transaction and rejected file size limits and newer JSON')
+
+# A snapshot reader must block rollback while it needs old pages. After it
+# releases them, recover the latest committed change even after abrupt exit.
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    env = dict(os.environ, XDG_DATA_HOME=directory, QT_QPA_PLATFORM='invalid')
+    folder = root/'cramarchy'
+    folder.mkdir()
+    path = folder/'sidebar.json'
+    marker = folder/'storage.sqlite'
+    db = folder/'browser.db'
+    small = dict(state, tabs=[item(1)], archive=[], nextId=2)
+    path.write_text(json.dumps(small))
+    stale = folder/'browser.db-wal'
+    stale.write_bytes(b'preserve')
+    assert command('doctor', success=False)['error'] == 'incomplete_migration'
+    command('storage', 'migrate', success=False)
+    assert stale.read_bytes() == b'preserve'
+    stale.unlink()
+    command('storage', 'migrate')
+    reader = sqlite3.connect(db)
+    assert reader.execute('PRAGMA journal_mode=WAL').fetchone()[0] == 'wal'
+    reader.execute('BEGIN')
+    reader.execute('SELECT * FROM tabs').fetchall()
+    subprocess.run([sys.executable, '-c', """
+import os, sqlite3, sys, json
+db = sqlite3.connect(sys.argv[1])
+tab = json.loads(db.execute('SELECT data FROM tabs WHERE id=1').fetchone()[0])
+tab['title'] = 'after WAL commit'
+db.execute('UPDATE tabs SET data=? WHERE id=1',(json.dumps(tab).encode(),))
+db.commit()
+os._exit(0)
+""", str(db)], check=True, timeout=10)
+    command('storage', 'rollback', success=False)
+    assert marker.exists() and json.loads(path.read_text()) == small
+    reader.close()
+    command('storage', 'rollback')
+    small['tabs'][0]['title'] = 'after WAL commit'
+    assert json.loads(path.read_text()) == small
+    assert not marker.exists() and not list(folder.glob('browser.db*'))
+    print('Preserved stale sidecar, blocked pinned reader and recovered latest WAL edit')

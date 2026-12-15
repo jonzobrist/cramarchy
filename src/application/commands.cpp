@@ -56,26 +56,28 @@ int Commands::execute(Action action,const QString &directory,bool asJson) {
         report["locked"]=QFile::exists(path+".lock");
         report["legacyRoot"]=directory.endsWith("/cra-omarchy");
         report["backupPresent"]=QFile::exists(path+".bak");
+        const auto residual=[&](const QString &base) {
+            return QFile::exists(base+"-journal") || QFile::exists(base+"-wal") || QFile::exists(base+"-shm");
+        };
+        report["candidatePresent"]=QFile::exists(directory+"/browser.db.candidate") ||
+                                   residual(directory+"/browser.db.candidate");
         report["databasePresent"]=QFile::exists(directory+"/browser.db");
         if (db) ok=Store::inspect(directory);
         else if (exists) ok=Store::valid(contents(path));
+        if (!db && (report["databasePresent"].toBool() || report["candidatePresent"].toBool() ||
+                    residual(directory+"/browser.db"))) {
+            ok=false;
+            report["error"]="incomplete_migration";
+        }
         report["sessionCheck"]=db ? "sqlite-structure" : exists ? "json-structure" : "fresh";
     } else if (action==Migrate || action==Rollback) {
         ok=Store::migrate(directory,action==Rollback);
         report["storage"]=Store::active(directory) ? "sqlite" : "json";
     } else return 2;
     report["ok"]=ok;
-    if (!ok) report["error"]="check_failed";
+    if (!ok && !report.contains("error")) report["error"]="check_failed";
     auto output=QJsonDocument(report).toJson(asJson ? QJsonDocument::Compact : QJsonDocument::Indented);
     puts(output.constData());
     if (!ok) fputs("Check failed. For storage changes close all browser windows and verify the session and file permissions.\n",stderr);
     return ok ? 0 : 1;
-}
-
-bool Commands::dispatch(Action action,qint64 id) {
-    if (id<1 || id>9007199254740991LL) return false;
-    if (action==Archive) emit archiveRequested(id);
-    else if (action==Restore) emit restoreRequested(id);
-    else return false;
-    return true;
 }

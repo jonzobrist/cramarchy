@@ -2,6 +2,10 @@
 
 ## 1.4.0-dev · in progress
 
+- Added per-tab suspension to the adaptive task manager. A manual request still checks for drafts, activity and keep-active sites.
+- Route tab and space actions through [local commands](docs/COMMANDS.md). Checkpoint batch operations before releasing pages.
+- Bound the SQLite save queue, enabled write-ahead logging for live sessions and added tests for short writes, interrupted transactions, pinned readers and stale journals.
+
 - Added display-free doctor and system memory reports, plus an offline opt-in SQLite migration and rollback. See [storage and recovery](docs/STORAGE.md).
 - Moved ordinary page ownership into a Qt host, routed single-tab archive and restore through commands, and introduced persistent space and profile keys.
 - Update individual sidebar rows for title and mute changes. Queue routine SQLite updates and checkpoint a suspension before discarding its renderer.

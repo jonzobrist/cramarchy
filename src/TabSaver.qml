@@ -40,7 +40,7 @@ QtObject {
             view.lifecycleState === WebEngineView.LifecycleState.Active &&
             view.recommendedState !== WebEngineView.LifecycleState.Active
     }
-    function sweep(manual = false, now = Date.now(), memory = session.availableMemoryMiB()) {
+    function sweep(manual = false, now = Date.now(), memory = session.availableMemoryMiB(), targetId = undefined) {
         if (!enabled || !browser.ready || outstanding || browser.damaged) return
         availableMiB = memory
         const pressure = memory >= 0 && memory < 2048
@@ -48,7 +48,8 @@ QtObject {
         const delay = manual ? 0 : severe ? 10000 : pressure ? 30000 : 120000
         const limit = manual ? 12 : severe ? 6 : 3
         const recent = manual || severe ? 0 : pressure ? 1 : 3
-        const list = browser.tabs.filter(t => t.id !== browser.selectedId &&
+        const pool = targetId === undefined ? browser.tabs : [browser.tabById.get(targetId)]
+        const list = pool.filter(t => t && t.id !== browser.selectedId &&
             browser.pages[t.id] && !t.sleep && !t.home && !t.favorite)
             .sort((a,b) => b.visited - a.visited).slice(recent).reverse()
         const targets = list.filter(t => now - t.visited >= delay && eligible(t, browser.pages[t.id]) &&
@@ -81,6 +82,7 @@ QtObject {
                 if (--outstanding === 0) commit()
             })
         }
+        return true
     }
     function commit() {
         ticket++

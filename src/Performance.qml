@@ -66,7 +66,7 @@ Dialog {
         }
         RowLayout {
             visible: panel.browser.saverMode === 3
-            Button { text: qsTr("Suspend idle tabs now"); enabled: !panel.browser.tabSaver.outstanding; onClicked: panel.browser.tabSaver.sweep(true) }
+            Button { text: qsTr("Suspend idle tabs now"); enabled: !panel.browser.tabSaver.outstanding; onClicked: panel.browser.suspendIdle() }
             Label { Layout.fillWidth: true; wrapMode: Text.Wrap; text: panel.browser.tabSaver.status }
         }
         Label {
@@ -91,6 +91,14 @@ Dialog {
                         taskRow.page?.lifecycleState === WebEngineView.LifecycleState.Frozen ? qsTr("Frozen") :
                         taskRow.page?.lifecycleState === WebEngineView.LifecycleState.Discarded ? qsTr("Unloaded") : qsTr("Active") }
                     Label { text: "PID " + (taskRow.page?.renderProcessPid || "—") }
+                    Button {
+                        objectName: "suspendTab-" + taskRow.modelData.id
+                        visible: panel.browser.tabSaver.enabled && taskRow.modelData.id !== panel.browser.selectedId
+                        text: qsTr("Suspend")
+                        enabled: !panel.browser.tabSaver.outstanding && !!taskRow.page &&
+                                 panel.browser.tabSaver.eligible(taskRow.modelData, panel.browser.pages[taskRow.modelData.id])
+                        onClicked: panel.browser.suspendIdle(taskRow.modelData.id)
+                    }
                 }
             }
         }

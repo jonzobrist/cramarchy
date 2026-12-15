@@ -44,6 +44,7 @@ public:
     Q_INVOKABLE QString newIdentity() const { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
     Q_PROPERTY(bool sqlite READ sqlite CONSTANT)
     bool sqlite() const { return bool(database); }
+    Q_INVOKABLE bool writePending() const { return database && database->busy(); }
     Q_SIGNAL void writeFailed();
     Q_INVOKABLE bool persist(const QString &metadata, const QString &tabs, const QString &archive,
                              const QString &history, const QString &updates, bool wait) {
@@ -112,9 +113,11 @@ public:
         if (!writable)
             return false;
         snapshot.clear();
-        if (database && QFile::exists(path) && !QFile::remove(path)) return false;
+        bool ok = !database || database->truncateJournal();
+        if (database && QFile::exists(path) && !QFile::remove(path)) ok = false;
         const auto backup = path + ".bak";
-        return !QFile::exists(backup) || QFile::remove(backup);
+        if (QFile::exists(backup) && !QFile::remove(backup)) ok = false;
+        return ok;
     }
 
     Q_INVOKABLE bool openPrivateWindow()
@@ -134,6 +137,7 @@ public:
             if (!Store::valid(bytes)) { writable=false; return QStringLiteral("{unreadable"); }
             return QString::fromUtf8(bytes);
         }
+        if (backup && unsupportedPrimary) return {};
         QFile file(backup ? path + ".bak" : path);
         if (!file.exists())
             return {};
@@ -142,6 +146,10 @@ public:
             return {};
         }
         const auto bytes = file.readAll();
+        if (!backup && Store::unsupported(bytes)) {
+            unsupportedPrimary = true;
+            writable = false;
+        }
         if (file.error() != QFileDevice::NoError || !(file.permissions() & QFileDevice::WriteUser)) {
             writable = false;
             qWarning("Session cannot be safely updated. Writes disabled.");
@@ -400,6 +408,7 @@ private:
     QHash<int, QQuickWebEngineProfile *> profiles;
     QLockFile lock{path + ".lock"};
     bool writable = false;
+    bool unsupportedPrimary = false;
     const bool ephemeral;
     QByteArray snapshot;
     std::unique_ptr<Store> database;

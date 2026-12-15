@@ -10,6 +10,9 @@
 #include <QUrl>
 #include <sqlite3.h>
 #include <memory>
+#include <QScopeGuard>
+#include <fcntl.h>
+#include <unistd.h>
 
 namespace {
 QByteArray json(const QJsonValue &value) {
@@ -21,10 +24,19 @@ QByteArray readFile(const QString &path) {
     const auto data = file.readAll();
     return file.error() == QFileDevice::NoError ? data : QByteArray();
 }
+// Persist directory entry changes before switching the authoritative file.
+bool syncDirectory(const QString &directory) {
+    int fd = ::open(QFile::encodeName(directory).constData(), O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    if (fd < 0) return false;
+    bool ok = ::fsync(fd) == 0;
+    ::close(fd);
+    return ok;
+}
 bool atomicFile(const QString &path, const QByteArray &bytes) {
     QSaveFile file(path);
     return file.open(QIODevice::WriteOnly) && file.setPermissions(QFile::ReadOwner|QFile::WriteOwner)
-        && file.write(bytes) == bytes.size() && file.commit();
+        && file.write(bytes) == bytes.size() && file.flush()
+        && ::fsync(file.handle()) == 0 && file.commit();
 }
 bool run(sqlite3 *db, const char *sql) {
     return sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK;
@@ -62,6 +74,26 @@ struct Store::Worker : QObject {
     sqlite3 *db = nullptr;
     bool failed = false;
     bool needsSnapshot = false;
+    bool live = false;
+    bool configured = false;
+
+    bool journal(bool wal) {
+        Statement mode(db,wal ? "PRAGMA journal_mode=WAL" : "PRAGMA journal_mode=DELETE");
+        return mode.step()==SQLITE_ROW && mode.blob()==(wal ? "wal" : "delete") &&
+               mode.step()==SQLITE_DONE;
+    }
+    bool truncate() {
+        return db && sqlite3_wal_checkpoint_v2(db,"main",SQLITE_CHECKPOINT_TRUNCATE,
+                                               nullptr,nullptr)==SQLITE_OK;
+    }
+    bool configureWriter() {
+        // Keep offline migration single-file. Only active browsing uses WAL.
+        if (!live || configured) return true;
+        if (!journal(true) || !run(db,"PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=512;"
+                                     "PRAGMA journal_size_limit=2097152;")) return false;
+        configured=true;
+        return true;
+    }
     bool open(bool create, bool inspect = false) {
         if (db) return !failed;
         const int mode = inspect ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | (create ? SQLITE_OPEN_CREATE : 0);
@@ -148,7 +180,7 @@ struct Store::Worker : QObject {
         return !needsSnapshot;
     }
     bool commit(const Change &change) {
-        if (failed || !db || !run(db,"BEGIN IMMEDIATE")) return false;
+        if (failed || !db || !configureWriter() || !run(db,"BEGIN IMMEDIATE")) return false;
         if (apply(change) && run(db,"COMMIT")) return true;
         run(db,"ROLLBACK");
         return false;
@@ -156,12 +188,16 @@ struct Store::Worker : QObject {
 };
 
 Store::Store(const QString &directory) : worker(new Worker(directory)) {
+    worker->live=true;
     worker->moveToThread(&thread);
     connect(&thread,&QThread::finished,worker,&QObject::deleteLater);
     thread.start();
 }
 Store::~Store() {
-    QMetaObject::invokeMethod(worker, []{}, Qt::BlockingQueuedConnection);
+    QMetaObject::invokeMethod(worker, [this]{
+        // Return to a single file on clean shutdown when no other reader is active.
+        if (worker->configured && worker->truncate()) worker->journal(false);
+    }, Qt::BlockingQueuedConnection);
     thread.quit();
     thread.wait();
 }
@@ -170,15 +206,25 @@ QByteArray Store::read() {
     QMetaObject::invokeMethod(worker,[&]{bytes=worker->load();},Qt::BlockingQueuedConnection);
     return bytes;
 }
+bool Store::truncateJournal() {
+    bool ok=false;
+    QMetaObject::invokeMethod(worker,[&]{ok=worker->truncate();},Qt::BlockingQueuedConnection);
+    return ok;
+}
 bool Store::write(Change change,bool wait) {
     if (wait) {
         bool ok=false;
         QMetaObject::invokeMethod(worker,[&]{ok=worker->save(change);},Qt::BlockingQueuedConnection);
         return ok;
     }
-    return QMetaObject::invokeMethod(worker,[this,change=std::move(change)]{
-        if (!worker->save(change)) emit writeFailed();
+    if (pending.exchange(true)) return false;
+    const bool queued=QMetaObject::invokeMethod(worker,[this,change=std::move(change)]{
+        const bool ok=worker->save(change);
+        pending=false;
+        if (!ok) emit writeFailed();
     },Qt::QueuedConnection);
+    if (!queued) pending=false;
+    return queued;
 }
 bool Store::active(const QString &dir) { return QFile::exists(dir+"/storage.sqlite"); }
 
@@ -186,6 +232,11 @@ bool Store::inspect(const QString &directory) {
     Worker worker(directory);
     return readFile(directory+"/storage.sqlite")=="1\n" &&
            worker.open(false,true) && valid(worker.load());
+}
+
+bool Store::unsupported(const QByteArray &bytes) {
+    const auto state=QJsonDocument::fromJson(bytes).object();
+    return state.contains("version") && state.value("version").toInt(-1)!=1;
 }
 
 bool Store::valid(const QByteArray &bytes) {
@@ -230,15 +281,23 @@ bool Store::migrate(const QString &directory, bool rollback) {
     if (!lock.tryLock()) return false;
     if (active(directory)) {
         if (readFile(marker)!="1\n") return false;
-        auto data=Worker(directory).load();
-        if (!valid(data)) return false;
-        if (!rollback) return true;
+        QByteArray data;
+        {
+            Worker worker(directory);
+            data=worker.load();
+            if (!valid(data)) return false;
+            if (!rollback) return true;
+            // Do not switch authority while a WAL reader pins committed pages.
+            if (!worker.truncate() || !worker.journal(false)) return false;
+        }
         if (!atomicFile(path,data) || readFile(path)!=data) return false;
-        if (!QFile::remove(marker)) return false;
-        return QFile::remove(directory+"/browser.db");
+        if (!syncDirectory(directory) || !QFile::remove(marker) || !syncDirectory(directory)) return false;
+        return QFile::remove(directory+"/browser.db") && syncDirectory(directory);
     }
     if (rollback) return false;
     auto data=readFile(path);
+    // A versioned primary from a newer build must never be replaced by a stale backup.
+    if (unsupported(data)) return false;
     if (!valid(data)) data=readFile(path+".bak");
     if (!valid(data)) return false;
     auto source=QJsonDocument::fromJson(data).object();
@@ -251,7 +310,17 @@ bool Store::migrate(const QString &directory, bool rollback) {
     change.metadata=json(metadata);
     const auto candidate=directory+"/browser.db.candidate";
     const auto target=directory+"/browser.db";
-    if (QFile::exists(candidate) || QFile::exists(target)) return false;
+    for (const auto &base : {target,candidate})
+        for (const auto &suffix : {"","-journal","-wal","-shm"})
+            if (QFile::exists(base+suffix)) return false;
+    QFile fresh(candidate);
+    if (!fresh.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return false;
+    fresh.close();
+    // Remove only the candidate this invocation created, after SQLite has closed.
+    auto cleanup=qScopeGuard([&]{
+        QFile::remove(candidate+"-journal");
+        QFile::remove(candidate);
+    });
     {
         Worker worker(directory);
         worker.file=candidate;
@@ -259,5 +328,6 @@ bool Store::migrate(const QString &directory, bool rollback) {
             QJsonDocument::fromJson(worker.load()).object()!=source) return false;
     }
     if (!QFile::rename(candidate,target)) return false;
-    return atomicFile(marker,"1\n");
+    cleanup.dismiss();
+    return syncDirectory(directory) && atomicFile(marker,"1\n") && syncDirectory(directory);
 }
