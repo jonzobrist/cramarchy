@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+ <title>Cramarchy</title>
+ <defs><linearGradient id="c" x2=".9" y2="1"><stop stop-color="#b8affe"/><stop offset="1" stop-color="#70ead1"/></linearGradient></defs>
+ <rect x="5" y="5" width="118" height="118" rx="31" fill="#1b1a33"/>
+ <path d="M91 40a36 36 0 1 0 0 48" stroke="url(#c)" stroke-width="15" fill="none" stroke-linecap="round"/>
+ <path d="m54 68 13-13 13 13 14-14 10 10-24 24-13-13-4 4z" fill="#ffcb63"/>
+</svg>

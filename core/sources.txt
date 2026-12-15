@@ -1,0 +1,12 @@
+ArchiveLimit
+ChromePageAddress
+CleanURL
+IDNDisplay
+PageZoomSteps
+PinnedNavigation
+TypedURL
+FavoritesLayout
+SidebarDensity
+SidebarWidth
+SiteSearch
+ChatGPTCommandBar

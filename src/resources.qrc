@@ -1,0 +1,36 @@
+<RCC><qresource prefix="/">
+  <file>Main.qml</file>
+  <file>LittleWindow.qml</file>
+  <file>RouteEditor.qml</file>
+  <file>SearchEditor.qml</file>
+  <file>Performance.qml</file>
+  <file>TabSaver.qml</file>
+  <file>Capture.qml</file>
+  <file>Reader.qml</file>
+  <file>BrowserMenu.qml</file>
+  <file>BoostEditor.qml</file>
+  <file>Boost.js</file>
+  <file>SpaceOptions.qml</file>
+  <file>IconButton.qml</file>
+  <file>icons/back.svg</file>
+  <file>icons/forward.svg</file>
+  <file>icons/reload.svg</file>
+  <file>icons/close.svg</file>
+  <file>icons/sidebar.svg</file>
+  <file>icons/split.svg</file>
+  <file>icons/plus.svg</file>
+  <file>icons/folder.svg</file>
+  <file>icons/library.svg</file>
+  <file>icons/link.svg</file>
+  <file>icons/globe.svg</file>
+  <file>icons/search.svg</file>
+  <file>icons/controls.svg</file>
+
+  <file>StartPage.qml</file>
+  <file>Preferences.qml</file>
+  <file>Library.qml</file>
+  <file>Downloads.qml</file>
+  <file>SitePermission.qml</file>
+  <file>BrowserPane.qml</file>
+  <file alias="cramarchy.svg">../assets/icons/cramarchy.svg</file>
+</qresource></RCC>

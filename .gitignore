@@ -1,0 +1,14 @@
+/build*/
+/out/
+/.local/
+/.cache/
+*.user
+*.swp
+*.pkg.tar.*
+*.pyc
+__pycache__/
+.DS_Store
+.env
+.env.*
+/profiles/
+/sidebar.json*

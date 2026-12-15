@@ -1,0 +1,1856 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtWebEngine
+
+ApplicationWindow {
+    id: win
+    width: 1250
+    height: 780
+    minimumWidth: 660
+    minimumHeight: 400
+    visible: true
+    title: (privateMode ? qsTr("Private · ") : "") + (current ? caption(current) + " · Cramarchy" : "Cramarchy")
+    color: theme.background
+    palette.window: theme.background
+    palette.windowText: theme.foreground
+    palette.buttonText: theme.foreground
+    palette.text: theme.foreground
+    palette.base: theme.background
+    palette.highlight: theme.accent
+    palette.highlightedText: theme.accentForeground
+
+    property int searchEngine: 0
+    property var routes: []
+    property string providers: ""
+    property bool chatSearch: false
+    readonly property var keywords: session.parseProviders(providers).items || ({})
+    SearchEditor { id: searchEditor; browser: win }
+    function editSearch() { searchEditor.open() }
+    property int saverMode: 0
+    readonly property bool downloadsBusy: downloads.busy
+    property alias tabSaver: adaptive
+    TabSaver { id: adaptive; browser: win }
+    property var keepHosts: []
+    Performance { id: tasks; browser: win }
+    Reader { id: reader }
+    function readPage() { reader.read(activePane.view) }
+    function captureRegion() { capture.start(activePane.view) }
+    Capture {
+        id: capture
+        onCompleted: success => {
+            captureStatus.text = success ? qsTr("Image copied") : qsTr("Could not copy image")
+            captureStatus.open()
+        }
+    }
+    ToolTip { id: captureStatus; timeout: 1800; x: (win.width - width) / 2; y: 12 }
+    function showTasks() { tasks.open() }
+    function manageBackground(now = Date.now()) {
+        for (const tab of tabs) {
+            const view = pages[tab.id]?.view
+            if (!view || view.lifecycleState === WebEngineView.LifecycleState.Discarded) continue
+            const idle = now - tab.visited
+            const eligible = saverMode > 0 && saverMode < 3 && tab.id !== selectedId && !tab.home && !view.visible &&
+                !view.loading && !view.recentlyAudible && !keepHosts.includes(session.hostKey(view.url)) &&
+                view.recommendedState !== WebEngineView.LifecycleState.Active && idle >= 300000
+            if (eligible && saverMode === 2 && idle >= 1800000 &&
+                view.recommendedState === WebEngineView.LifecycleState.Discarded) {
+                view.lifecycleState = WebEngineView.LifecycleState.Discarded
+            } else if (eligible) view.lifecycleState = WebEngineView.LifecycleState.Frozen
+            else if (view.lifecycleState === WebEngineView.LifecycleState.Frozen) view.lifecycleState = WebEngineView.LifecycleState.Active
+        }
+    }
+    Timer { running: win.saverMode > 0 && win.saverMode < 3; interval: 60000; repeat: true; onTriggered: win.manageBackground() }
+    property bool quickLinks: false
+    property int littleMinutes: 0
+    property var littleWindows: []
+    Component { id: mini; LittleWindow {} }
+    RouteEditor { id: routeEditor; browser: win }
+    function editRoutes() { routeEditor.open() }
+    function setRoutes(index, hosts) {
+        const unique = Array.from(new Set(hosts))
+        routes = spaces.map((_, i) => i === index ? unique : (routes[i] || []).filter(host => !unique.includes(host)))
+    }
+    function openInSpace(url, index) {
+        if (index !== space) space = index
+        newTab(url)
+    }
+    function externalLink(url) {
+        const hostKey = session.hostKey(url)
+        const index = routes.findIndex(hosts => hosts && hosts.includes(hostKey))
+        if (index >= 0) openInSpace(url, index)
+        else if (quickLinks) littleWindow(url)
+        else newTab(url)
+    }
+    function littleWindow(url = "about:blank") {
+        const item = mini.createObject(win, {browser:win, account:profileFor(profileId), engine:engineIndex,
+            address:safeUrl(url), archiveMinutes:Qt.binding(() => win.littleMinutes)})
+        if (item) littleWindows = littleWindows.concat([item])
+    }
+    function forgetLittle(item) {
+        littleWindows = littleWindows.filter(w => w !== item)
+        item.destroy()
+    }
+    function closeLittleWindows() {
+        for (const item of littleWindows.slice()) item.close()
+    }
+    function archiveLittle(address, title, index) {
+        if (safeUrl(address) === "about:blank" || !spaces[index]) return
+        const tab = {id:nextId++, space:index, url:address, title, home:"", folder:"", favorite:false, visited:Date.now()}
+        archive = [tab].concat(archive).slice(0,session.archiveLimit)
+        changed()
+    }
+    property var boosts: ({})
+    function storeBoost(key, config) {
+        const next = Object.assign({}, boosts)
+        if (config) next[key] = config
+        else delete next[key]
+        boosts = next
+        save()
+    }
+    function editSpace() { options.open() }
+    function editBoost() { boostEditor.edit(activePane) }
+    function openSettings() { preferences.open() }
+    function showShortcuts() { shortcuts.open() }
+    BoostEditor { id: boostEditor; browser: win }
+    BrowserMenu { id: mainMenu; browser: win }
+    Dialog {
+        id: shortcuts
+        anchors.centerIn: parent
+        title: "Cramarchy " + Qt.application.version + " · " + qsTr("Keyboard shortcuts")
+        width: Math.min(470, parent.width - 40)
+        height: Math.min(550, parent.height - 40)
+        modal: true
+        standardButtons: Dialog.Close
+        contentItem: ListView {
+            clip: true
+            model: [
+                ["Command bar", "Ctrl+T"], ["Edit address", "Ctrl+L"], ["Private window", "Ctrl+Shift+N"], ["Little Window", "Ctrl+Alt+N"],
+                ["Pin or unpin", "Ctrl+D"], ["Close or reset", "Ctrl+W"], ["Reopen", "Ctrl+Shift+T"],
+                ["Recent tab", "Ctrl+Shift+A"], ["Tab by position", "Ctrl+1–9"], ["Space by position", "Alt+1–9"],
+                ["Toggle sidebar", "Ctrl+S"], ["Split", "Ctrl+\\"], ["Switch pane", "F6"], ["Flip split", "Ctrl+Shift+Y"],
+                ["Copy clean link", "Ctrl+Shift+C"], ["Copy Markdown", "Ctrl+Shift+M"], ["Quote selection", "Ctrl+Shift+E"],
+                ["Paste and go in address bar", "Ctrl+Shift+V"], ["Find", "Ctrl+F"], ["Find selection", "Ctrl+E"],
+                ["Reader", "F9"], ["Capture region", "Ctrl+Shift+X"], ["Task manager", "Shift+Esc"], ["Hard reload", "Ctrl+Shift+R"], ["Boost", "Ctrl+Shift+B"], ["Save page", "Ctrl+Shift+S"],
+                ["Print to PDF", "Ctrl+P"], ["History", "Ctrl+H"], ["Downloads", "Ctrl+J"],
+                ["Developer tools", "F12"], ["Settings", "Ctrl+,"], ["Quit", "Ctrl+Q"]
+            ]
+            delegate: RowLayout {
+                required property var modelData
+                width: ListView.view.width - 14
+                height: 32
+                Label { text: modelData[0]; Layout.fillWidth: true }
+                Label { text: modelData[1]; font.bold: true }
+            }
+            ScrollBar.vertical: ScrollBar {}
+        }
+    }
+    property var profiles: ["Default"]
+    property var profileIds: []
+    property var engines: []
+    property var palettes: []
+    property var connectedProfiles: ({})
+    property var downloadFolders: []
+    property var saveView: null
+    property var folderTarget: null
+    function chooseOutput(type) {
+        if (transfer.busy) return
+        saveView = activePane.view
+        transfer.choose(type)
+    }
+    function chooseDownloads() {
+        if (transfer.busy) return
+        folderTarget = activePane.paneProfile
+        transfer.choose("downloadFolder")
+    }
+    Connections {
+        target: transfer
+        function onFileChosen(action, path) {
+            if (action === "downloadFolder" && win.folderTarget) {
+                win.folderTarget.downloadPath = path
+                const id = win.folderTarget === rightProfile ? 0 : win.folderTarget === leftProfile ? 1 :
+                           Number(win.folderTarget.storageName.split("-")[1]) + 1
+                if (!privateMode) {
+                    win.downloadFolders = win.replaceAt(win.downloadFolders, id, path)
+                    win.save()
+                }
+                win.folderTarget = null
+            } else if (win.saveView) {
+                if (action === "pdf") win.saveView.printToPdf(path)
+                if (action === "page") win.saveView.save(path, WebEngineDownloadRequest.CompleteHtmlSaveFormat)
+                win.saveView = null
+            }
+        }
+    }
+    readonly property int profileId: profileIds[space] || 0
+    readonly property int engineIndex: Number.isInteger(engines[space]) && engines[space] >= 0 ? engines[space] : searchEngine
+    readonly property var colors: [
+        ["Lilac", "#d7d9f7", "#f7eae9", "#414ed5"],
+        ["Sea", "#bfe3ed", "#e9faf2", "#126575"],
+        ["Orchard", "#c8e5c8", "#faf4dc", "#326247"],
+        ["Apricot", "#ffddbd", "#fce4ec", "#9c4836"],
+        ["Rose", "#f7cddd", "#f7e8ff", "#973469"],
+        ["Slate", "#cbd4e3", "#e4ecf4", "#35445e"]
+    ]
+    readonly property var tint: colors[palettes[space] || 0]
+    function profileFor(index) {
+        if (!index) return leftProfile
+        const profile = session.namedProfile(index)
+        if (!connectedProfiles[index]) {
+            if (downloadFolders[index + 1]) profile.downloadPath = downloadFolders[index + 1]
+            profile.downloadRequested.connect(downloads.receive)
+            connectedProfiles[index] = true
+        }
+        return profile
+    }
+    function replaceAt(array, index, value) {
+        const copy = Array.from(array)
+        while (copy.length < index) copy.push(null)
+        copy[index] = value
+        return copy
+    }
+    function releasePage(t) {
+        const page = pages[t.id]
+        if (!page) return
+        if (cinema === page) fullscreen(page, false)
+        delete pages[t.id]
+        page.visible = false
+        page.destroy()
+    }
+    function assignProfile(index, id) {
+        if (!profiles[id] || !spaces[index] || (profileIds[index] || 0) === id) return
+        for (const t of tabs) if (t.space === index) releasePage(t)
+        profileIds = replaceAt(profileIds, index, id)
+        if (space === index) selectTab(selectedId)
+        changed()
+    }
+    function createProfile(name) {
+        name = name.trim()
+        if (!name || profiles.includes(name)) return -1
+        profiles = profiles.concat([name])
+        saveTimer.restart()
+        return profiles.length - 1
+    }
+    property int archiveHours: 12
+    property bool resetPins: false
+    property var spaces: ["Personal"]
+    property int space: 0
+    property var tabs: []
+    property var pages: ({})
+    property var archive: []
+    property var history: []
+    property bool recovered: false
+    property var cinema: null
+    property bool wasMaximized: false
+    function fullscreen(pane, enabled) {
+        if (enabled) {
+            wasMaximized = visibility === Window.Maximized
+            cinema = pane
+            showFullScreen()
+        } else {
+            cinema = null
+            if (wasMaximized) showMaximized()
+            else showNormal()
+        }
+    }
+    property int nextId: 1
+    property int selectedId: -1
+    property bool split: false
+    property bool stacked: false
+    property real splitRatio: 0.5
+    function flipSplit() {
+        stacked = !stacked
+        saveTimer.restart()
+    }
+    property bool sidebar: true
+    property real sidebarWidth: 260
+    property bool desktopColors: false
+    property bool sidebarRight: false
+    property var spaceIcons: []
+    readonly property var symbols: ["🎨","🌱","🏔","📚","🌎","🌙","💻","🎵","🎧","💼","🧪","☕","🚀","🏠","🌻","🍎"]
+    function spaceIcon(index) { return spaceIcons[index] || symbols[index % symbols.length] }
+    property bool ready: false
+    property bool damaged: false
+    property bool saveFailed: false
+    property var left: null
+    property var activePane: left
+    readonly property var current: tabs.find(t => t.id === selectedId)
+    readonly property var localTabs: tabs.filter(t => t.space === space)
+
+    function caption(t) {
+        return t.alias || t.title || (t.url === "about:blank" ? qsTr("New tab") : t.url)
+    }
+    function changed() {
+        tabs = tabs.slice()
+        if (ready) saveTimer.restart()
+    }
+    function save() {
+        if (!ready || damaged || privateMode) return false
+        saveFailed = !session.save(JSON.stringify({
+            version: 1, spaces, space, profiles, profileIds, engines, palettes, downloadFolders, boosts, routes, providers, chatSearch, saverMode, keepHosts, quickLinks, littleMinutes, tabs, nextId, selectedId, archive, history, split, stacked, splitRatio,
+            searchEngine, archiveHours, resetPins, sidebar, sidebarWidth, desktopColors, sidebarRight, spaceIcons,
+            secondary: split ? safeUrl(right.view.url.toString()) : "about:blank"
+        }))
+        if (!saveFailed) saveTimer.stop()
+        return !saveFailed
+    }
+    function exportSidebar() {
+        const exported = tabs.filter(t => t.url !== "about:blank").map(t => ({
+            space: t.space, title: t.alias || t.title, url: t.home || t.url, home: t.home,
+            folder: t.folder, favorite: t.favorite
+        }))
+        return JSON.stringify({version: 1, spaces, tabs: exported}, null, 2)
+    }
+    function mergeSidebar(rows) {
+        if (damaged || privateMode) return false
+        const previous = {spaces, tabs, nextId}
+        const names = spaces.slice()
+        const additions = []
+        for (const row of rows) {
+            if (!names.includes(row.spaceName)) names.push(row.spaceName)
+            additions.push({id: nextId++, space: names.indexOf(row.spaceName), url: row.url,
+                            home: row.home, title: row.title, folder: row.folder,
+                            favorite: row.favorite, visited: Date.now()})
+        }
+        spaces = names
+        tabs = tabs.concat(additions)
+        save()
+        if (!saveFailed) return true
+        spaces = previous.spaces
+        tabs = previous.tabs
+        nextId = previous.nextId
+        return false
+    }
+    function safeUrl(url) {
+        return /^https?:\/\//i.test(url) ? url : "about:blank"
+    }
+    function expireInactiveTabs() {
+        if (archiveHours === 0) return
+        const cutoff = Date.now() - archiveHours * 60 * 60 * 1000
+        const expired = t => !t.home && t.id !== selectedId && t.visited < cutoff
+        const old = tabs.filter(expired).filter(t => t.url !== "about:blank")
+        archive = old.sort((a,b) => b.visited - a.visited).concat(archive).slice(0, session.archiveLimit)
+        tabs = tabs.filter(t => !expired(t))
+    }
+    function selectTab(id) {
+        if (peek.visible) peek.close()
+        if (cinema && selectedId !== id) cinema.exitFullscreen()
+        let t = tabs.find(item => item.id === id)
+        if (!t) return
+        if (current) current.visited = Date.now()
+        space = t.space
+        const point = t.sleep
+        const restore = point && point.url === t.url && point.profile === (profileIds[t.space] || 0) &&
+            Number.isFinite(point.x) && Number.isFinite(point.y) && point.zoom >= 0.25 && point.zoom <= 5
+        if (point) delete t.sleep
+        if (pages[id]) {
+            if (restore) pages[id].resumePoint = point
+            pages[id].view.lifecycleState = WebEngineView.LifecycleState.Active
+        }
+        selectedId = id
+        if (!pages[id]) {
+            let page = tabComponent.createObject(host, { tabId: id, accountId: profileIds[t.space] || 0 })
+            pages[id] = page
+            if (restore) {
+                page.resumePoint = point
+                page.view.zoomFactor = point.zoom
+            }
+            page.view.audioMuted = t.muted === true
+            page.view.url = safeUrl(t.url)
+        }
+        left = pages[id]
+        if (t.folder && folded[space + "/" + t.folder]) {
+            folded = Object.assign({}, folded, {[space + "/" + t.folder]: false})
+        }
+        Qt.callLater(revealSelected)
+        left.focusPage()
+        t.visited = Date.now()
+        changed()
+    }
+    function revealSelected() {
+        if (!list.visible) return
+        if (current?.favorite) list.positionViewAtBeginning()
+        else {
+            const index = rows.findIndex(row => row.tab?.id === selectedId)
+            if (index >= 0) list.positionViewAtIndex(index, ListView.Contain)
+        }
+    }
+    function newTab(url) {
+        let t = { id: nextId++, space, url: safeUrl(url), title: "", home: "", folder: "",
+                  favorite: false, visited: Date.now() }
+        tabs = tabs.concat([t])
+        selectTab(t.id)
+    }
+    function switchSpace(index) {
+        space = index
+        const last = localTabs.slice().sort((a,b) => b.visited - a.visited)[0]
+        if (last) selectTab(last.id)
+        else newTab("about:blank")
+    }
+    function reorderSpace(from, to) {
+        if (from === to || !spaces[from] || !spaces[to]) return
+        const order = spaces.map((_, i) => i)
+        order.splice(to, 0, order.splice(from, 1)[0])
+        const remap = spaces.map((_, i) => order.indexOf(i))
+        const currentSpace = remap[space]
+        for (const tab of tabs.concat(archive)) tab.space = remap[tab.space]
+        routes = order.map(i => routes[i] || [])
+        engines = order.map(i => engines[i] ?? -1)
+        profileIds = order.map(i => profileIds[i] || 0)
+        palettes = order.map(i => palettes[i] || 0)
+        spaceIcons = order.map(i => spaceIcon(i))
+        const folders = {}
+        for (const key of Object.keys(folded)) {
+            const slash = key.indexOf("/")
+            folders[remap[Number(key.slice(0, slash))] + key.slice(slash)] = folded[key]
+        }
+        folded = folders
+        spaces = order.map(i => spaces[i])
+        space = currentSpace
+        archive = archive.slice()
+        changed()
+    }
+    function removeSpace(source) {
+        if (spaces.length < 2 || !spaces[source]) return
+        const target = source > 0 ? source - 1 : 1
+        const removed = tabs.filter(t => t.space === source)
+        for (const tab of removed) releasePage(tab)
+        archive = removed.filter(t => t.url !== "about:blank").concat(archive).slice(0, session.archiveLimit)
+        tabs = tabs.filter(t => t.space !== source)
+        routes = replaceAt(routes, source, [])
+        if (space === source) switchSpace(target)
+        mergeSpace(source, target)
+        archive = archive.slice()
+    }
+    function mergeSpace(source, destination) {
+        if (source === destination || !spaces[source] || !spaces[destination]) return
+        const remap = index => {
+            if (index === source) index = destination
+            return index > source ? index - 1 : index
+        }
+        const crossing = (profileIds[source] || 0) !== (profileIds[destination] || 0)
+        for (const tab of tabs.concat(archive)) {
+            if (crossing && tab.space === source) releasePage(tab)
+            tab.space = remap(tab.space)
+        }
+        routes = spaces.map((_, i) => i === destination ?
+            (routes[i] || []).concat(routes[source] || []) : routes[i] || []).filter((_, i) => i !== source)
+        profileIds = profileIds.filter((_, i) => i !== source)
+        engines = engines.filter((_, i) => i !== source)
+        palettes = palettes.filter((_, i) => i !== source)
+        space = remap(space)
+        spaceIcons = spaces.map((_, i) => spaceIcon(i)).filter((_, i) => i !== source)
+        folded = ({})
+        spaces = spaces.filter((name, index) => index !== source)
+        changed()
+        if (!pages[selectedId]) selectTab(selectedId)
+    }
+    function moveTab(tab, index) {
+        if (!tab || tab.space === index) return
+        if ((profileIds[tab.space] || 0) !== (profileIds[index] || 0)) releasePage(tab)
+        tab.space = index
+        changed()
+        if (tab.id === selectedId) switchSpace(space)
+    }
+    function archiveToday(keepId = -1) {
+        const removed = localTabs.filter(t => !t.home && t.id !== keepId)
+        const ids = new Set(removed.map(t => t.id))
+        if (!ids.size) return
+        const ordered = removed.filter(t => t.url !== "about:blank").sort((a,b) => b.visited - a.visited)
+        archive = ordered.concat(archive).slice(0, session.archiveLimit)
+        for (const t of removed) releasePage(t)
+        tabs = tabs.filter(t => !ids.has(t.id))
+        if (ids.has(selectedId)) switchSpace(space)
+        changed()
+    }
+    function resetPinsInSpace() {
+        for (const t of localTabs) {
+            if (!t.home || t.url === t.home) continue
+            t.url = t.home
+            t.title = ""
+            if (pages[t.id]) pages[t.id].view.url = t.home
+        }
+        changed()
+    }
+    function pauseMedia() {
+        for (const pane of Object.values(pages).concat([right, peek.page])) {
+            if (pane) pane.view.runJavaScript("document.querySelectorAll('video,audio').forEach(item => item.pause())", 1)
+        }
+    }
+    function recentTab() {
+        const other = tabs.filter(t => t.id !== selectedId).sort((a,b) => b.visited - a.visited)[0]
+        if (other) selectTab(other.id)
+    }
+    function folderToSpace(folder) {
+        const members = localTabs.filter(t => t.folder === folder)
+        if (!members.length) return
+        let name = folder
+        for (let n = 2; spaces.includes(name); n++) name = folder + " " + n
+        const id = spaces.length
+        profileIds = replaceAt(profileIds, id, profileId)
+        engines = replaceAt(engines, id, engines[space] ?? -1)
+        palettes = replaceAt(palettes, id, palettes[space] || 0)
+        spaces = spaces.concat([name])
+        for (const tab of members) { tab.space = id; tab.folder = "" }
+        changed()
+        switchSpace(id)
+    }
+    function pin(t, favorite) {
+        if (!t || t.url === "about:blank") return
+        if (t.home && t.favorite === favorite) {
+            t.home = ""
+            t.folder = ""
+            t.favorite = false
+        } else {
+            t.home = t.home || t.url
+            t.favorite = favorite
+            if (favorite) t.folder = ""
+        }
+        changed()
+    }
+    function requestClose(t) {
+        if (!t) return
+        if (t.home || !pages[t.id]) closeTab(t)
+        else pages[t.id].askToClose()
+    }
+    function closeTab(t) {
+        if (!t) return
+        if (t.home) {
+            selectTab(t.id)
+            left.navigate(safeUrl(t.home))
+            return
+        }
+        if (t.url !== "about:blank") archive = [t].concat(archive).slice(0, session.archiveLimit)
+        tabs = tabs.filter(item => item.id !== t.id)
+        if (pages[t.id]) {
+            if (cinema === pages[t.id]) fullscreen(cinema, false)
+            pages[t.id].destroy()
+            delete pages[t.id]
+        }
+        if (selectedId === t.id) switchSpace(space)
+        changed()
+    }
+    function restoreTab(id) {
+        const t = id === undefined ? archive[0] : archive.find(item => item.id === id)
+        if (!t) return
+        archive = archive.filter(item => item.id !== t.id)
+        tabs = tabs.concat([t])
+        selectTab(t.id)
+    }
+    function toggleSplit() {
+        if (cinema) cinema.exitFullscreen()
+        split = !split
+        if (split) right.editAddress()
+        else left.focusPage()
+        saveTimer.restart()
+    }
+    function openCommand() {
+        query.scope = ""
+        query.clear()
+        command.open()
+        query.forceActiveFocus()
+    }
+    function parseSession(raw) {
+        try {
+            const state = JSON.parse(raw)
+            if (state.version !== 1 || !Array.isArray(state.spaces) || !state.spaces.length
+                || !state.spaces.every(name => typeof name === "string" && name.length)
+                || !Array.isArray(state.tabs) || !Array.isArray(state.archive)
+                || !Number.isSafeInteger(state.nextId) || typeof state.split !== "boolean")
+                return null
+            if (state.profiles !== undefined && (!Array.isArray(state.profiles) || !state.profiles.length ||
+                !state.profiles.every(n => typeof n === "string" && n.trim()))) return null
+            if (state.profileIds !== undefined && (!Array.isArray(state.profileIds) ||
+                !state.profileIds.every(i => i === null || (Number.isInteger(i) && i >= 0 && i < (state.profiles?.length || 1))))) return null
+            const seen = new Set()
+            for (const tab of state.tabs.concat(state.archive)) {
+                if (!Number.isSafeInteger(tab.id) || tab.id < 1 || tab.id >= state.nextId
+                    || seen.has(tab.id) || !Number.isInteger(tab.space) || !state.spaces[tab.space]
+                    || typeof tab.url !== "string" || tab.url !== safeUrl(tab.url)
+                    || typeof tab.title !== "string" || typeof tab.folder !== "string"
+                    || typeof tab.favorite !== "boolean" || !Number.isFinite(tab.visited)
+                    || typeof tab.home !== "string" || (tab.home && tab.home !== safeUrl(tab.home)))
+                    return null
+                seen.add(tab.id)
+            }
+            if (!state.tabs.some(t => t.id === state.selectedId)) return null
+            return state
+        } catch (error) { return null }
+    }
+    function rememberPage(address, pageTitle, account = profileId) {
+        const url = safeUrl(address)
+        if (url === "about:blank" || privateMode) return
+        history = [{ url, title: pageTitle, account }].concat(history.filter(h => h.url !== url || (h.account || 0) !== account)).slice(0, 500)
+        saveTimer.restart()
+    }
+    function cycleTab(step) {
+        if (!localTabs.length) return
+        const index = localTabs.findIndex(t => t.id === selectedId)
+        selectTab(localTabs[(index + step + localTabs.length) % localTabs.length].id)
+    }
+    Component.onCompleted: {
+        const raw = session.load()
+        if (raw || session.load(true)) {
+            let state = parseSession(raw)
+            if (state) session.rememberSession(raw)
+            else {
+                state = parseSession(session.load(true))
+                recovered = !!state
+                damaged = !state
+            }
+            if (state) {
+                if ([0, 1, 2].includes(state.searchEngine)) searchEngine = state.searchEngine
+                if ([0, 12, 24, 168].includes(state.archiveHours)) archiveHours = state.archiveHours
+                sidebar = state.sidebar !== false
+                desktopColors = state.desktopColors === true
+                sidebarRight = state.sidebarRight === true
+                if (Number.isFinite(state.sidebarWidth)) sidebarWidth = session.sidebarWidth(state.sidebarWidth)
+                resetPins = state.resetPins === true
+                if (resetPins) {
+                    for (let t of state.tabs) {
+                        if (t.home && t.home !== t.url) {
+                            t.url = t.home
+                            t.title = ""
+                        }
+                    }
+                }
+                if (Array.isArray(state.downloadFolders)) {
+                    downloadFolders = state.downloadFolders.map(path => typeof path === "string" && path.startsWith("/") ? path : "")
+                    if (downloadFolders[0]) rightProfile.downloadPath = downloadFolders[0]
+                    if (downloadFolders[1]) leftProfile.downloadPath = downloadFolders[1]
+                }
+                if (state.boosts && typeof state.boosts === "object") boosts = state.boosts
+                profiles = state.profiles || ["Default"]
+                profileIds = state.profileIds || []
+                if (Array.isArray(state.engines)) engines = state.engines.map(i => [0,1,2].includes(i) ? i : -1)
+                if (Array.isArray(state.palettes)) palettes = state.palettes.map(i => Number.isInteger(i) && colors[i] ? i : 0)
+                spaces = state.spaces
+                if (Array.isArray(state.routes)) routes = spaces.map((_, i) =>
+                    Array.isArray(state.routes[i]) ? state.routes[i].filter(h => typeof h === "string" && h && session.routeHost(h) === h) : [])
+                if (typeof state.providers === "string" && !session.parseProviders(state.providers).error)
+                    providers = state.providers
+                if ([0,1,2,3].includes(state.saverMode)) saverMode = state.saverMode
+                if (Array.isArray(state.keepHosts)) keepHosts = state.keepHosts.filter(h => typeof h === "string" && session.routeHost(h))
+                chatSearch = state.chatSearch === true
+                quickLinks = state.quickLinks === true
+                if ([5,15,60,720].includes(state.littleMinutes)) littleMinutes = state.littleMinutes
+                if (Array.isArray(state.spaceIcons)) spaceIcons = state.spaceIcons.map(icon => symbols.includes(icon) ? icon : "")
+                nextId = state.nextId
+                archive = state.archive
+                tabs = state.tabs
+                if (Array.isArray(state.history))
+                    history = state.history.filter(h => h && typeof h.title === "string" &&
+                              typeof h.url === "string" && h.url === safeUrl(h.url)).slice(0, 500)
+                stacked = state.stacked === true
+                if (Number.isFinite(state.splitRatio)) splitRatio = Math.max(0.2, Math.min(0.8, state.splitRatio))
+                split = state.split
+                if (split) right.view.url = safeUrl(state.secondary)
+                selectTab(state.selectedId)
+                expireInactiveTabs()
+            }
+        }
+        if (!left) newTab("about:blank")
+        ready = true
+        saveTimer.restart()
+    }
+    Library {
+        id: library
+        history: win.history.filter(h => (h.account || 0) === win.profileId)
+        archive: win.archive
+        onVisit: url => win.newTab(url)
+        onRestore: tabId => win.restoreTab(tabId)
+        onClearArchive: {
+            win.archive = []
+            win.save()
+            if (!session.clearBackup()) win.saveFailed = true
+        }
+        onClearHistory: {
+            win.history = win.history.filter(h => (h.account || 0) !== win.profileId)
+            win.save()
+            if (!session.clearBackup()) win.saveFailed = true
+        }
+    }
+    Preferences { id: preferences; browser: win; objectName: "preferences" }
+    Shortcut { sequence: "Ctrl+,"; onActivated: preferences.open() }
+    Downloads { id: downloads }
+    Shortcut { sequence: "Ctrl+J"; onActivated: downloads.open() }
+    property bool confirmExit: false
+    Dialog {
+        id: exitPrompt
+        anchors.centerIn: parent
+        title: qsTr("Cancel downloads and quit?")
+        modal: true
+        standardButtons: Dialog.Yes | Dialog.No
+        onAccepted: {
+            win.confirmExit = true
+            win.close()
+        }
+    }
+    onClosing: event => {
+        if (downloads.busy && !confirmExit) {
+            event.accepted = false
+            exitPrompt.open()
+        } else { closeLittleWindows(); save() }
+    }
+    Timer { id: saveTimer; interval: 300; onTriggered: win.save() }
+
+    Shortcut { sequence: "Escape"; enabled: !!win.cinema; onActivated: win.cinema.exitFullscreen() }
+    Shortcut { sequence: "F9"; onActivated: win.readPage() }
+    Shortcut { sequence: "Ctrl+Shift+X"; onActivated: win.captureRegion() }
+    Shortcut { sequence: "Shift+Esc"; onActivated: win.showTasks() }
+    Shortcut { sequence: "Ctrl+Alt+N"; onActivated: win.littleWindow() }
+    Shortcut { sequence: "Ctrl+Shift+N"; onActivated: session.openPrivateWindow() }
+    Shortcut { sequence: "Ctrl+H"; onActivated: library.showSection(0) }
+    Shortcut { sequence: "Ctrl+F"; onActivated: win.activePane.findInPage() }
+    Shortcut { sequence: "Ctrl+Tab"; onActivated: win.cycleTab(1) }
+    Shortcut { sequence: "Ctrl+Shift+Tab"; onActivated: win.cycleTab(-1) }
+    Shortcut { sequence: "Alt+Left"; onActivated: win.activePane.view.goBack() }
+    Shortcut { sequence: "Alt+Right"; onActivated: win.activePane.view.goForward() }
+    Shortcut { sequences: ["Ctrl++", "Ctrl+="]; onActivated: win.activePane.zoom(1) }
+    Shortcut { sequence: "Ctrl+-"; onActivated: win.activePane.zoom(-1) }
+    Shortcut { sequence: "Ctrl+0"; onActivated: win.activePane.view.zoomFactor = 1 }
+    Shortcut {
+        sequence: "Ctrl+Shift+C"
+        onActivated: if (session.copyCleanUrl(win.activePane.view.url)) copied.open()
+    }
+    ToolTip { id: copied; text: qsTr("Link copied"); timeout: 1300; x: (win.width - width) / 2; y: 12 }
+    Shortcut { sequence: "Ctrl+L"; onActivated: win.activePane.editAddress() }
+    Shortcut { sequence: "Ctrl+T"; onActivated: win.openCommand() }
+    Shortcut { sequence: "Ctrl+W"; onActivated: peek.visible ? peek.close() : win.activePane === right ? win.toggleSplit() : win.requestClose(win.current) }
+    Shortcut { sequence: "Ctrl+Shift+T"; onActivated: win.restoreTab() }
+    Shortcut { sequence: "Ctrl+D"; enabled: win.activePane !== right; onActivated: win.pin(win.current, false) }
+    Shortcut { sequence: "Ctrl+S"; onActivated: win.sidebar = !win.sidebar }
+    Shortcut { sequence: "Ctrl+\\"; onActivated: win.toggleSplit() }
+    Shortcut { sequence: "F1"; onActivated: win.showShortcuts() }
+    Shortcut { sequence: "Ctrl+Shift+B"; onActivated: win.editBoost() }
+    Shortcut { sequence: "Ctrl+P"; onActivated: win.chooseOutput("pdf") }
+    Shortcut { sequence: "Ctrl+Shift+S"; onActivated: win.chooseOutput("page") }
+    Shortcut { sequence: "F12"; onActivated: win.activePane.toggleTools() }
+    Shortcut { sequence: "Ctrl+Shift+I"; onActivated: win.activePane.toggleTools() }
+    Shortcut { sequence: "Ctrl+Shift+A"; onActivated: win.recentTab() }
+    Shortcut { sequence: "Ctrl+Shift+R"; onActivated: win.activePane.view.reloadAndBypassCache() }
+    Shortcut { sequence: "Ctrl+Shift+M"; onActivated: win.copyMarkdown() }
+    Shortcut { sequence: "Ctrl+Shift+E"; onActivated: win.copyQuote() }
+    Shortcut { sequence: "Ctrl+Shift+V"; enabled: !!win.activePane?.editingAddress; onActivated: win.pasteAndGo() }
+    Shortcut { sequence: "Ctrl+E"; onActivated: win.activePane.findSelection() }
+    Shortcut { sequence: "Ctrl+R"; onActivated: win.activePane.view.reload() }
+    Shortcut { sequence: "Ctrl+Shift+1"; enabled: win.split && !win.cinema; onActivated: win.left.focusPage() }
+    Shortcut { sequence: "Ctrl+Shift+2"; enabled: win.split && !win.cinema; onActivated: right.focusPage() }
+    Shortcut { sequence: "Ctrl+Shift+Y"; enabled: win.split && !win.cinema; onActivated: win.flipSplit() }
+    Shortcut { sequence: "F6"; onActivated: win.split && win.activePane === win.left ? right.focusPage() : win.left.focusPage() }
+    Shortcut { sequence: "Ctrl+Q"; onActivated: win.close() }
+
+    function showPeek(url, request = null) {
+        if (safeUrl(url) === "about:blank" || peek.visible) return
+        peek.origin = space
+        const preview = tabComponent.createObject(peekHost, {tabId: -1, accountId: profileId})
+        if (!preview) return
+        peek.page = preview
+        peek.open()
+        if (request) request.openIn(preview.view)
+        else preview.navigate(url)
+    }
+    function promotePeek() {
+        const preview = peek.page
+        if (!preview || safeUrl(preview.view.url.toString()) === "about:blank") return
+        const tab = {id:nextId++, space:peek.origin, title:preview.view.title, url:preview.view.url.toString(),
+                     favorite:false, folder:"", home:"", visited:Date.now()}
+        peek.page = null
+        preview.parent = host
+        preview.tabId = tab.id
+        pages[tab.id] = preview
+        tabs = tabs.concat([tab])
+        peek.close()
+        selectTab(tab.id)
+    }
+    Popup {
+        id: peek
+        property var page: null
+        property int origin: 0
+        anchors.centerIn: parent
+        width: Math.min(win.width - 48, 1024)
+        height: win.height - 74
+        padding: 9
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        onClosed: {
+            if (page) { page.destroy(); page = null }
+            if (win.left) win.left.focusPage()
+        }
+        background: Rectangle { color: theme.background; radius: 13 }
+        contentItem: ColumnLayout {
+            RowLayout {
+                Label { text: qsTr("Peek"); font.bold: true; Layout.fillWidth: true }
+                Button { text: qsTr("Open as tab"); onClicked: win.promotePeek() }
+                Button { text: qsTr("Close"); onClicked: peek.close() }
+            }
+            Item { id: peekHost; Layout.fillHeight: true; Layout.fillWidth: true }
+        }
+    }
+    Component {
+        id: tabComponent
+        BrowserPane {
+            id: tab
+            property var resumePoint: null
+            property double nextSleepProbe: 0
+            opensInToday: target => tabId > 0 && visible && !!win.current?.home && session.pinOpensTab(target, win.current.url)
+            onNewTodayTab: target => win.newTab(target)
+            required property int tabId
+            anchors.fill: parent
+            objectName: "left"
+            desktopColors: win.desktopColors
+            boosts: win.boosts
+            toolbarColor: win.tint[3]
+            splitMode: win.split
+            onToggleSidebar: { win.sidebar = !win.sidebar; saveTimer.restart() }
+            onToggleSplit: win.toggleSplit()
+            required property int accountId
+            paneProfile: win.profileFor(accountId)
+            searchEngine: win.engineIndex
+            onPageVisited: (address, pageTitle) => {
+                nextSleepProbe = 0
+                const point = resumePoint
+                resumePoint = null
+                if (point && address === point.url && accountId === point.profile)
+                    view.runJavaScript("if(location.href===" + JSON.stringify(point.url) + ")window.scrollTo(" + point.x + "," + point.y + ")",1)
+                win.rememberPage(address, pageTitle, accountId)
+            }
+            onFullscreenChangedByPage: enabled => win.fullscreen(tab, enabled)
+            visible: tabId < 0 || win.selectedId === tabId
+            selected: win.activePane === tab
+            onActivated: if (visible) win.activePane = tab
+            view.settings.focusOnNavigationEnabled: false
+            onCloseRequested: tabId < 0 ? peek.close() : win.closeTab(win.tabs.find(t => t.id === tabId))
+            onOpenLink: request => {
+                if (!visible || accountId !== win.profileId) return
+                if (tabId > 0 && request.destination === WebEngineNewWindowRequest.InNewWindow &&
+                    win.safeUrl(request.requestedUrl.toString()) !== "about:blank") {
+                    win.showPeek(request.requestedUrl.toString(), request)
+                    return
+                }
+                if (tabId < 0) win.promotePeek()
+                win.newTab("about:blank")
+                request.openIn(win.left.view)
+            }
+            Connections {
+                target: tab.view
+                function onUrlChanged() {
+                    const item = win.tabs.find(t => t.id === tab.tabId)
+                    if (item && win.pages[tab.tabId] === tab && win.ready) {
+                        item.url = win.safeUrl(tab.view.url.toString())
+                        win.changed()
+                    }
+                }
+                function onTitleChanged() {
+                    const item = win.tabs.find(t => t.id === tab.tabId)
+                    if (item && win.pages[tab.tabId] === tab && item.url !== "about:blank") {
+                        item.title = tab.view.title
+                        win.changed()
+                    }
+                }
+            }
+        }
+    }
+
+    readonly property color ink: desktopColors ? theme.foreground : "#221e31"
+    readonly property var metric: session.tabMetrics
+    readonly property var favorites: localTabs.filter(t => t.favorite)
+    property var folded: ({})
+    readonly property var rows: {
+        const result = []
+        const folders = new Map()
+        const today = []
+        for (const t of localTabs) {
+            if (t.favorite) continue
+            if (t.folder) {
+                if (!folders.has(t.folder)) folders.set(t.folder, [])
+                folders.get(t.folder).push(t)
+            } else if (t.home) result.push({tab:t})
+            else today.push({tab:t})
+        }
+        folders.forEach((children, name) => {
+            result.push({folder:name})
+            if (!folded[space + "/" + name])
+                for (const t of children) result.push({tab:t, child:true})
+        })
+        if (result.length) result.push({divider:true})
+        return result.concat(today)
+    }
+    function foldAll(collapse) {
+        const state = Object.assign({}, folded)
+        for (const tab of localTabs) if (tab.folder) state[space + "/" + tab.folder] = collapse
+        folded = state
+    }
+    function setMute(tab, mute) {
+        tab.muted = mute
+        if (pages[tab.id]) pages[tab.id].view.audioMuted = mute
+        changed()
+    }
+    function unload(tab) {
+        if (!tab || tab.id === selectedId || !pages[tab.id]) return
+        pages[tab.id].destroy()
+        delete pages[tab.id]
+        changed()
+    }
+    function jumpToTab(number) {
+        const ordered = favorites.concat(rows.filter(r => !!r.tab).map(r => r.tab))
+        const t = ordered[number === 9 ? ordered.length - 1 : number - 1]
+        if (t) selectTab(t.id)
+    }
+    Instantiator {
+        model: 9
+        delegate: QtObject {
+            required property int index
+            property Shortcut tabKey: Shortcut { sequence: "Ctrl+" + (index + 1); onActivated: win.jumpToTab(index + 1) }
+            property Shortcut spaceKey: Shortcut {
+                sequence: "Alt+" + (index + 1)
+                enabled: index < win.spaces.length
+                onActivated: win.switchSpace(index)
+            }
+        }
+    }
+    function tabMenu(tab, anchor) {
+        actions.tabItem = tab
+        actions.popup(anchor, 0, anchor.height)
+    }
+    component SiteMark: Item {
+        required property var tab
+        Image {
+            id: mark
+            anchors.fill: parent
+            sourceSize: Qt.size(32,32)
+            source: win.pages[parent.tab.id]?.view.icon || ""
+        }
+        Text {
+            visible: mark.status !== Image.Ready
+            anchors.centerIn: parent
+            font.pixelSize: parent.width * 0.86
+            font.weight: Font.DemiBold
+            color: win.ink
+            text: (session.siteName(parent.tab.home || parent.tab.url).replace(/^www\./, "")[0] || "＋").toUpperCase()
+        }
+    }
+    Dialog {
+        id: renameTab
+        property var tab
+        anchors.centerIn: parent
+        title: qsTr("Rename tab")
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        TextField {
+            id: tabName
+            width: 310
+            placeholderText: qsTr("Use page title")
+            onAccepted: renameTab.accept()
+        }
+        onOpened: {
+            tabName.text = tab.alias || tab.title
+            tabName.forceActiveFocus()
+            tabName.selectAll()
+        }
+        onAccepted: { tab.alias = tabName.text.trim(); win.changed() }
+    }
+    Dialog {
+        id: unloadDialog
+        property var tab
+        anchors.centerIn: parent
+        title: qsTr("Unload background tab?")
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        Label { text: qsTr("Unsaved edits and navigation history will be lost.") }
+        onAccepted: win.unload(tab)
+    }
+    Dialog {
+        id: erase
+        property var profile
+        anchors.centerIn: parent
+        modal: true
+        title: qsTr("Clear cookies and HTTP cache?")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        Label { text: qsTr("This signs you out of sites across the current profile. Local storage remains.") }
+        onAccepted: { session.clearCookies(profile); profile.clearHttpCache() }
+    }
+    Dialog {
+        id: batch
+        property int keepId: -1
+        property bool resetting: false
+        function start(keep, reset) { keepId = keep; resetting = reset; open() }
+        anchors.centerIn: parent
+        modal: true
+        title: resetting ? qsTr("Return pins to saved addresses?") :
+               keepId < 0 ? qsTr("Archive Today in this space?") : qsTr("Archive other Today tabs?")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        Label { text: qsTr("Unsaved page edits will be lost. Other spaces stay open.") }
+        onAccepted: resetting ? win.resetPinsInSpace() : win.archiveToday(keepId)
+    }
+    Dialog {
+        id: editPin
+        property var tab
+        anchors.centerIn: parent
+        title: qsTr("Edit pinned address")
+        modal: true
+        standardButtons: Dialog.Save | Dialog.Cancel
+        onOpened: { pinnedAddress.text = tab.home; pinnedAddress.forceActiveFocus(); pinnedAddress.selectAll() }
+        TextField { id: pinnedAddress; width: 360; placeholderText: "https://example.org" }
+        Binding { target: editPin.standardButton(Dialog.Save); property: "enabled"; value: !!session.validPin(pinnedAddress.text) }
+        onAccepted: {
+            const url = session.validPin(pinnedAddress.text)
+            if (!url) return
+            tab.home = url
+            win.changed()
+        }
+    }
+    Menu {
+        id: folderActions
+        property string folder
+        MenuItem {
+            text: qsTr("Copy all links")
+            onTriggered: {
+                const links = win.localTabs.filter(t => t.folder === folderActions.folder).map(t => t.home || t.url)
+                if (session.copyLinks(links)) copied.open()
+            }
+        }
+        MenuItem { text: qsTr("Turn folder into space"); onTriggered: win.folderToSpace(folderActions.folder) }
+    }
+    Menu {
+        id: actions
+        property var tabItem
+        MenuItem {
+            text: qsTr("Rename tab…")
+            onTriggered: { renameTab.tab = actions.tabItem; renameTab.open() }
+        }
+        MenuItem {
+            text: qsTr("Restore page title")
+            visible: !!actions.tabItem?.alias
+            onTriggered: { actions.tabItem.alias = ""; win.changed() }
+        }
+        MenuItem {
+            text: qsTr("Peek")
+            enabled: actions.tabItem?.url !== "about:blank"
+            onTriggered: win.showPeek(actions.tabItem.url)
+        }
+        MenuItem {
+            visible: !!actions.tabItem?.home
+            text: qsTr("Edit pinned address…")
+            onTriggered: { editPin.tab = actions.tabItem; editPin.open() }
+        }
+        MenuItem {
+            text: qsTr("Archive other Today tabs…")
+            onTriggered: batch.start(actions.tabItem.id, false)
+        }
+        MenuItem { text: qsTr("Duplicate tab"); onTriggered: win.newTab(actions.tabItem.url) }
+        MenuItem {
+            text: qsTr("Open URL in second profile")
+            enabled: actions.tabItem?.url !== "about:blank"
+            onTriggered: {
+                if (!win.split) win.toggleSplit()
+                right.navigate(actions.tabItem.url)
+            }
+        }
+        MenuItem {
+            text: actions.tabItem?.muted ? qsTr("Unmute tab") : qsTr("Mute tab")
+            onTriggered: win.setMute(actions.tabItem, !actions.tabItem.muted)
+        }
+        MenuItem {
+            text: qsTr("Unload tab…")
+            enabled: actions.tabItem?.id !== win.selectedId && !!win.pages[actions.tabItem?.id]
+            onTriggered: { unloadDialog.tab = actions.tabItem; unloadDialog.open() }
+        }
+        MenuSeparator {}
+        MenuItem {
+            enabled: actions.tabItem?.url !== "about:blank"
+            text: actions.tabItem?.home && !actions.tabItem.favorite ? qsTr("Unpin") : qsTr("Pin tab")
+            onTriggered: win.pin(actions.tabItem, false)
+        }
+        MenuItem {
+            enabled: actions.tabItem?.url !== "about:blank"
+            text: actions.tabItem?.favorite ? qsTr("Remove from favorites") : qsTr("Add to favorites")
+            onTriggered: win.pin(actions.tabItem, true)
+        }
+        MenuItem {
+            text: qsTr("Move to folder…")
+            enabled: actions.tabItem?.url !== "about:blank"
+            onTriggered: naming.start(actions.tabItem)
+        }
+        Menu {
+            id: spaceTargets
+            title: qsTr("Move to space")
+            enabled: win.spaces.length > 1
+            Instantiator {
+                model: win.spaces
+                delegate: MenuItem {
+                    required property string modelData
+                    required property int index
+                    text: modelData
+                    enabled: actions.tabItem?.space !== index
+                    onTriggered: {
+                        if ((win.profileIds[index] || 0) !== (win.profileIds[actions.tabItem.space] || 0)) {
+                            crossMove.tab = actions.tabItem
+                            crossMove.destination = index
+                            crossMove.open()
+                        } else win.moveTab(actions.tabItem, index)
+                    }
+                }
+                onObjectAdded: (index, object) => spaceTargets.insertItem(index, object)
+                onObjectRemoved: (index, object) => spaceTargets.removeItem(object)
+            }
+        }
+        MenuItem {
+            text: qsTr("Set current page as pin")
+            visible: !!actions.tabItem?.home && actions.tabItem.home !== actions.tabItem.url
+            enabled: actions.tabItem?.url !== "about:blank"
+            onTriggered: {
+                actions.tabItem.home = actions.tabItem.url
+                win.changed()
+            }
+        }
+        MenuItem {
+            text: actions.tabItem?.home ? qsTr("Return to pinned page") : qsTr("Close tab")
+            onTriggered: win.requestClose(actions.tabItem)
+        }
+    }
+
+    SpaceOptions { id: options; browser: win }
+    Dialog {
+        id: crossMove
+        property var tab
+        property int destination
+        title: qsTr("Move to another profile?")
+        anchors.centerIn: parent
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        Label { text: qsTr("The address will reopen with different sign-ins. Unsaved edits will be lost.") }
+        onAccepted: win.moveTab(tab, destination)
+    }
+    Dialog {
+        id: iconDialog
+        title: qsTr("Space icon")
+        anchors.centerIn: parent
+        modal: true
+        Grid {
+            columns: 4
+            Repeater {
+                model: win.symbols
+                delegate: ToolButton {
+                    required property string modelData
+                    text: modelData
+                    font.pixelSize: 23
+                    onClicked: {
+                        const icons = win.spaces.map((_, i) => win.spaceIcon(i))
+                        icons[win.space] = modelData
+                        win.spaceIcons = icons
+                        saveTimer.restart()
+                        iconDialog.close()
+                    }
+                }
+            }
+        }
+    }
+    Dialog {
+        id: deleteSpace
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(win.width - 36, 440)
+        title: qsTr("Delete this space?")
+        standardButtons: Dialog.Yes | Dialog.Cancel
+        contentItem: Label {
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: qsTr("Close all tabs in %1, including pins, and move their addresses and archive to %2. Restoring them will use that space’s profile. Unsaved changes and routing rules will be lost.").arg(win.spaces[win.space] || "").arg(win.spaces[win.space > 0 ? win.space - 1 : 1] || "")
+        }
+        onAccepted: win.removeSpace(win.space)
+    }
+    Menu {
+        id: spaceMenu
+        MenuItem { text: qsTr("Route external links…"); onTriggered: routeEditor.open() }
+        MenuItem { text: qsTr("Clear Today…"); onTriggered: batch.start(-1, false) }
+        MenuItem { text: qsTr("Reset pinned tabs…"); onTriggered: batch.start(-1, true) }
+        MenuItem { text: qsTr("Space settings and profiles…"); onTriggered: options.open() }
+        MenuItem { text: qsTr("Change space icon…"); onTriggered: iconDialog.open() }
+        MenuItem { text: qsTr("Collapse all folders"); onTriggered: win.foldAll(true) }
+        MenuItem { text: qsTr("Expand all folders"); onTriggered: win.foldAll(false) }
+        MenuSeparator {}
+        MenuItem { text: qsTr("New space…"); onTriggered: naming.start(null) }
+        MenuItem { text: qsTr("Rename space…"); onTriggered: naming.start(null, win.space) }
+        MenuItem {
+            text: qsTr("Merge space…")
+            enabled: win.spaces.length > 1
+            onTriggered: mergeDialog.open()
+        }
+        MenuItem {
+            text: qsTr("Delete space…")
+            enabled: win.spaces.length > 1
+            onTriggered: deleteSpace.open()
+        }
+    }
+    MouseArea {
+        z: 10
+        visible: dockArea.visible
+        x: win.sidebarRight ? dockArea.x - width : dockArea.x + dockArea.width
+        width: 8; height: parent.height
+        cursorShape: Qt.SizeHorCursor
+        property real start
+        onPressed: mouse => start = mouse.x
+        onPositionChanged: mouse => {
+            if (pressed) win.sidebarWidth = session.sidebarWidth(Math.min(win.width - (win.split && !win.stacked ? 636 : 382), win.sidebarRight ? win.width - x - mouse.x + start - 1 : x + mouse.x - start + 7))
+        }
+        onReleased: saveTimer.restart()
+        onDoubleClicked: { win.sidebarWidth = 260; saveTimer.restart() }
+    }
+    Rectangle {
+        id: floatingBar
+        objectName: "floatingSidebar"
+        property bool revealed: false
+        visible: revealed && !dockArea.visible && !win.cinema
+        color: win.desktopColors ? theme.background : win.tint[1]
+        radius: 12
+        z: 12
+        width: Math.min(win.sidebarWidth, win.width - 22)
+        height: parent.height
+        x: win.sidebarRight ? parent.width - width : 0
+        MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onWheel: event => event.accepted = true }
+        HoverHandler { id: floatingHover }
+        Timer {
+            running: floatingBar.revealed && !edgeHover.hovered && !floatingHover.hovered
+            interval: 400
+            onTriggered: floatingBar.revealed = false
+        }
+        onVisibleChanged: if (!visible) revealed = false
+    }
+    Item {
+        visible: !win.cinema && !dockArea.visible
+        z: 13
+        width: 5
+        height: parent.height
+        x: win.sidebarRight ? parent.width - width : 0
+        HoverHandler { id: edgeHover }
+        Timer {
+            interval: 120
+            running: edgeHover.hovered && !floatingBar.visible && !dockArea.visible
+            onTriggered: floatingBar.revealed = true
+        }
+    }
+    background: Rectangle {
+        gradient: Gradient {
+            GradientStop { position: 0; color: win.desktopColors ? theme.background : win.tint[1] }
+            GradientStop { position: 1; color: win.desktopColors ? Qt.tint(theme.background, Qt.alpha(theme.accent, 0.09)) : win.tint[2] }
+        }
+    }
+    RowLayout {
+        anchors.fill: parent
+        layoutDirection: win.sidebarRight ? Qt.RightToLeft : Qt.LeftToRight
+        anchors.margins: win.cinema ? 0 : 9
+        spacing: win.cinema ? 0 : 8
+        Item {
+            id: dockArea
+            visible: !win.cinema && win.sidebar && (!win.split || win.stacked || win.width >= 850)
+            Layout.preferredWidth: Math.min(win.sidebarWidth, win.width - (win.split && !win.stacked ? 636 : 382)) - 16
+            Layout.maximumWidth: Layout.preferredWidth
+            Layout.minimumWidth: 148
+            Layout.fillHeight: true
+        }
+        ColumnLayout {
+            id: sidebarColumn
+            parent: dockArea.visible ? dockArea : floatingBar
+            anchors.fill: parent
+            anchors.margins: dockArea.visible ? 0 : 9
+            spacing: 5
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 30
+                Layout.maximumHeight: 30
+                spacing: 8
+                Item { implicitWidth: 1 }
+                Repeater {
+                    model: [qsTr("Close window"), qsTr("Minimize"), qsTr("Maximize")]
+                    delegate: AbstractButton {
+                        required property int index
+                        required property string modelData
+                        implicitWidth: 13
+                        implicitHeight: 13
+                        Accessible.name: modelData
+                        background: Rectangle {
+                            radius: 7
+                            color: ["#ff605c","#ffbd44","#00ca4e"][parent.index]
+                            border.color: "#17000000"
+                        }
+                        contentItem: Text {
+                            text: ["×","−","+"][parent.index]
+                            opacity: parent.hovered ? 0.8 : 0
+                            font.pixelSize: 10
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        onClicked: {
+                            if (!index) win.close()
+                            else if (index === 1) win.showMinimized()
+                            else if (win.visibility === Window.Maximized) win.showNormal()
+                            else win.showMaximized()
+                        }
+                    }
+                }
+                Item { Layout.fillWidth: true; Layout.fillHeight: true; DragHandler { onActiveChanged: if (active) win.startSystemMove() } }
+                Text { visible: privateMode; text: qsTr("Private"); color: win.ink; font.bold: true }
+                IconButton { glyph: "controls"; hint: qsTr("Browser menu"); ink: win.ink; opacity: 0.65; onClicked: mainMenu.popup(this, 0, height) }
+            }
+            ListView {
+                id: list
+                objectName: "sidebarList"
+                Layout.preferredHeight: 500
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: win.metric.spacing
+                boundsBehavior: Flickable.StopAtBounds
+                model: win.rows
+                ScrollBar.vertical: ScrollBar { width: 5 }
+                header: Column {
+                    width: list.width
+                    spacing: 7
+                    Item {
+                        id: grid
+                        width: parent.width
+                        height: session.favoriteFrame(win.favorites.length, width, 0).gridHeight
+                        Repeater {
+                            model: win.favorites
+                            delegate: Rectangle {
+                                id: tile
+                                required property int index
+                                required property var modelData
+                                readonly property var frame: session.favoriteFrame(win.favorites.length, grid.width, index)
+                                x: frame.x; y: frame.y; width: frame.width; height: frame.height
+                                radius: win.metric.corner
+                                color: modelData.id === win.selectedId ? (win.desktopColors ? Qt.alpha(win.ink, 0.2) : "#baffffff")
+                                     : Qt.alpha(win.ink, tileHover.hovered ? 0.13 : 0.055)
+                                SiteMark { tab: tile.modelData; anchors.centerIn: parent; width: 21; height: 21 }
+                                HoverHandler { id: tileHover }
+                                ToolTip.visible: tileHover.hovered
+                                ToolTip.text: win.caption(modelData)
+                                Accessible.name: win.caption(modelData)
+                                Accessible.role: Accessible.Button
+                                TapHandler { onTapped: win.selectTab(tile.modelData.id) }
+                                TapHandler { acceptedButtons: Qt.RightButton; onTapped: win.tabMenu(tile.modelData, tile) }
+                            }
+                        }
+                    }
+                    RowLayout {
+                        width: list.width
+                        height: 33
+                        spacing: 8
+                        Text {
+                            leftPadding: 9
+                            text: win.spaceIcon(win.space)
+                            font.pixelSize: 14
+                        }
+                        Text {
+                            text: win.spaces[win.space] || ""
+                            textFormat: Text.PlainText
+                            color: win.ink
+                            opacity: 0.68
+                            font.pixelSize: 14
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                            TapHandler { onTapped: spaceMenu.popup() }
+                        }
+                        ToolButton {
+                            text: "•••"
+                            implicitWidth: 30
+                            palette.buttonText: win.ink
+                            Accessible.name: qsTr("Space actions")
+                            onClicked: spaceMenu.popup()
+                        }
+                    }
+                }
+                delegate: Rectangle {
+                    id: row
+                    required property var modelData
+                    readonly property var tab: modelData.tab
+                    width: list.width
+                    height: modelData.divider ? 19 : win.metric.height
+                    radius: win.metric.corner
+                    color: modelData.divider ? "transparent" : tab?.id === win.selectedId
+                        ? (win.desktopColors ? Qt.alpha(win.ink, 0.18) : "#bcffffff")
+                        : rowHover.hovered ? Qt.alpha(win.ink, 0.07) : "transparent"
+                    HoverHandler { id: rowHover }
+                    ToolTip.visible: rowHover.hovered && !!tab && tab.url !== "about:blank"
+                    ToolTip.delay: 750
+                    ToolTip.text: tab ? win.caption(tab) + "\n" + session.siteName(tab.url) : ""
+                    Rectangle {
+                        visible: !!row.modelData.divider
+                        anchors.centerIn: parent
+                        width: parent.width - 20
+                        height: 1
+                        color: Qt.alpha(win.ink, 0.12)
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+                        onClicked: event => {
+                            if (row.modelData.folder) {
+                                if (event.button === Qt.RightButton) {
+                                    folderActions.folder = row.modelData.folder
+                                    folderActions.popup()
+                                    return
+                                }
+                                const key = win.space + "/" + row.modelData.folder
+                                win.folded = Object.assign({}, win.folded, {[key]: !win.folded[key]})
+                            } else if (row.tab) {
+                                if (event.button === Qt.RightButton) win.tabMenu(row.tab, row)
+                                else if (event.button === Qt.MiddleButton) win.requestClose(row.tab)
+                                else win.selectTab(row.tab.id)
+                            }
+                        }
+                    }
+                    RowLayout {
+                        visible: !row.modelData.divider
+                        anchors.fill: parent
+                        anchors.leftMargin: row.modelData.child ? 26 : 9
+                        anchors.rightMargin: 5
+                        spacing: 10
+                        Loader {
+                            active: !!row.tab
+                            visible: active
+                            Layout.preferredWidth: 16
+                            Layout.preferredHeight: 16
+                            sourceComponent: SiteMark { tab: row.tab }
+                        }
+                        IconButton {
+                            visible: !!row.modelData.folder
+                            glyph: "folder"; ink: win.ink; hint: ""
+                            padding: 0
+                            implicitWidth: 17
+                            opacity: win.folded[win.space + "/" + row.modelData.folder] ? 0.5 : 1
+                            enabled: false
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            font.pixelSize: win.metric.text
+                            font.weight: row.modelData.folder ? Font.DemiBold : Font.Normal
+                            text: row.tab ? (row.tab.sleep ? "☾  " : "") + (row.tab.muted ? "🔇  " : "") + win.caption(row.tab) : row.modelData.folder || ""
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: win.ink
+                        }
+                        ToolButton {
+                            visible: rowHover.hovered && !!row.tab
+                            text: "⋯"
+                            implicitWidth: 22
+                            palette.buttonText: win.ink
+                            Accessible.name: qsTr("Tab actions")
+                            onClicked: win.tabMenu(row.tab, this)
+                        }
+                        IconButton {
+                            visible: rowHover.hovered && !!row.tab && !row.tab.home
+                            glyph: "close"; ink: win.ink; hint: qsTr("Close tab")
+                            implicitWidth: 22
+                            onClicked: win.requestClose(row.tab)
+                        }
+                    }
+                }
+                footer: AbstractButton {
+                    visible: win.current?.url !== "about:blank"
+                    width: list.width
+                    height: win.metric.height
+                    onClicked: win.openCommand()
+                    contentItem: Text {
+                        color: win.ink
+                        opacity: parent.hovered ? 0.9 : 0.55
+                        verticalAlignment: Text.AlignVCenter
+                        font.pixelSize: win.metric.text
+                        leftPadding: 9
+                        text: qsTr("＋   New Tab")
+                    }
+                }
+            }
+            Text {
+                visible: win.damaged || win.saveFailed || win.recovered
+                text: win.damaged || win.saveFailed ? qsTr("Session could not be saved") : qsTr("Restored previous session")
+                Layout.fillWidth: true
+                color: win.ink
+                wrapMode: Text.Wrap
+            }
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Qt.alpha(win.ink, 0.09) }
+            RowLayout {
+                spacing: 1
+                IconButton {
+                    glyph: "library"; hint: qsTr("Library"); ink: win.ink
+                    onClicked: toolsMenu.popup(this, 0, -toolsMenu.implicitHeight)
+                    Menu {
+                        id: toolsMenu
+                        MenuItem { text: qsTr("History"); onTriggered: library.showSection(0) }
+                        MenuItem { text: qsTr("Archive"); onTriggered: library.showSection(1) }
+                        MenuItem { text: qsTr("Downloads"); onTriggered: downloads.open() }
+                        MenuItem { text: qsTr("Settings"); onTriggered: preferences.open() }
+                        MenuItem { text: qsTr("New private window"); onTriggered: session.openPrivateWindow() }
+                    }
+                }
+                Item {
+                    Layout.fillWidth: true
+                    implicitHeight: 34
+                    ListView {
+                        id: spaceDock
+                        anchors.centerIn: parent
+                        height: 34
+                        width: Math.min(parent.width, count * 34)
+                        clip: true
+                        orientation: ListView.Horizontal
+                        model: win.spaces
+                        currentIndex: win.space
+                        delegate: AbstractButton {
+                            required property int index
+                            required property string modelData
+                            width: 34; height: 34
+                            ToolTip.visible: hovered
+                            ToolTip.text: modelData
+                            Accessible.name: modelData
+                            objectName: "spaceButton" + index
+                            onClicked: win.switchSpace(index)
+                            DragHandler {
+                                id: reorder
+                                target: null
+                                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                                yAxis.enabled: false
+                                onActiveChanged: if (!active) {
+                                    const pos = spaceDock.contentItem.mapFromItem(parent, centroid.position)
+                                    const dest = spaceDock.indexAt(pos.x, 17)
+                                    if (dest >= 0 && dest !== parent.index) win.reorderSpace(parent.index, dest)
+                                }
+                            }
+                            background: Rectangle {
+                                radius: 8
+                                color: reorder.active ? Qt.alpha(win.ink, 0.16) : "transparent"
+                            }
+                            contentItem: Text {
+                                text: win.spaceIcon(parent.index)
+                                font.pixelSize: 16
+                                opacity: parent.index === win.space || parent.hovered ? 1 : 0.37
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+                    }
+                }
+                IconButton {
+                    glyph: "plus"; hint: qsTr("New tab, space or window"); ink: win.ink
+                    onClicked: createMenu.popup(this, width - createMenu.implicitWidth, -createMenu.implicitHeight)
+                    Menu {
+                        id: createMenu
+                        MenuItem { text: qsTr("New Tab"); onTriggered: win.openCommand() }
+                        MenuItem { text: qsTr("New Space…"); onTriggered: naming.start(null) }
+                        MenuItem { text: qsTr("New Private Window"); onTriggered: session.openPrivateWindow() }
+                    }
+                }
+            }
+        }
+        Item {
+            id: panes
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            readonly property bool both: win.split && !win.cinema
+            readonly property real extent: (win.stacked ? height : width) - 8
+            readonly property real minimum: Math.min(extent / 2, win.stacked ? 150 : 290)
+            readonly property real first: Math.round(Math.min(extent - minimum, Math.max(minimum, win.splitRatio * extent)))
+            Item {
+                id: host
+                visible: win.cinema !== right
+                width: panes.both && !win.stacked ? panes.first : parent.width
+                height: panes.both && win.stacked ? panes.first : parent.height
+            }
+            MouseArea {
+                id: divider
+                objectName: "splitDivider"
+                visible: panes.both
+                x: win.stacked ? 0 : host.width
+                y: win.stacked ? host.height : 0
+                width: win.stacked ? parent.width : 8
+                height: win.stacked ? 8 : parent.height
+                hoverEnabled: true
+                cursorShape: win.stacked ? Qt.SplitVCursor : Qt.SplitHCursor
+                ToolTip.visible: containsMouse && !pressed
+                ToolTip.delay: 600
+                ToolTip.text: qsTr("Drag to resize · Double-click to flip")
+                onPositionChanged: mouse => {
+                    if (!pressed) return
+                    const pos = mapToItem(panes, mouse.x, mouse.y)
+                    win.splitRatio = Math.max(0.2, Math.min(0.8, ((win.stacked ? pos.y : pos.x) - 4) / panes.extent))
+                }
+                onReleased: saveTimer.restart()
+                onDoubleClicked: win.flipSplit()
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: win.stacked ? 36 : 3
+                    height: win.stacked ? 3 : 36
+                    radius: 2
+                    color: Qt.alpha(win.ink, divider.containsMouse ? 0.55 : 0.2)
+                }
+            }
+            BrowserPane {
+                id: right
+                objectName: "right"
+                onFullscreenChangedByPage: enabled => win.fullscreen(right, enabled)
+                visible: win.split && (!win.cinema || win.cinema === right)
+                desktopColors: win.desktopColors
+                boosts: win.boosts
+                toolbarColor: win.tint[3]
+                splitMode: win.split
+                onToggleSidebar: { win.sidebar = !win.sidebar; saveTimer.restart() }
+                onToggleSplit: win.toggleSplit()
+                paneProfile: rightProfile
+                searchEngine: win.engineIndex
+                selected: win.activePane === right
+                onActivated: if (visible) win.activePane = right
+                view.settings.focusOnNavigationEnabled: false
+                onOpenLink: request => {
+                    if (/^https?:/i.test(request.requestedUrl.toString()))
+                        navigate(request.requestedUrl)
+                }
+                x: panes.both && !win.stacked ? host.width + 8 : 0
+                y: panes.both && win.stacked ? host.height + 8 : 0
+                width: panes.width - x
+                height: panes.height - y
+                Connections {
+                    target: right.view
+                    function onUrlChanged() { if (win.ready) saveTimer.restart() }
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: mergeDialog
+        title: qsTr("Merge current space")
+        anchors.centerIn: parent
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: ColumnLayout {
+            Label {
+                Layout.preferredWidth: 320
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: qsTr("Move all tabs and archive entries from %1 into the selected space, then remove %1. Moving to a different profile reloads these pages and loses unsaved edits.").arg(win.spaces[win.space])
+            }
+            ComboBox {
+                id: destinationSpace
+                Layout.fillWidth: true
+                model: win.spaces.filter((name, index) => index !== win.space)
+            }
+        }
+        onAccepted: win.mergeSpace(win.space, win.spaces.indexOf(destinationSpace.currentText))
+    }
+    Dialog {
+        id: naming
+        objectName: "naming"
+        property var item
+        property int renameIndex: -1
+        function start(tab, rename = -1) {
+            renameIndex = rename
+            item = tab
+            nameField.text = tab ? tab.folder : (rename >= 0 ? win.spaces[rename] : "")
+            open()
+            nameField.forceActiveFocus()
+        }
+        anchors.centerIn: parent
+        modal: true
+        title: item ? qsTr("Folder name") : renameIndex >= 0 ? qsTr("Rename space") : qsTr("New space")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        TextField { id: nameField; objectName: "nameField"; width: 280; onAccepted: naming.accept() }
+        onAccepted: {
+            let name = nameField.text.trim()
+            if (item) {
+                item.home = item.home || item.url
+                item.favorite = false
+                item.folder = name
+                win.changed()
+            } else if (name && !win.spaces.includes(name)) {
+                if (renameIndex >= 0) {
+                    win.spaces = win.spaces.map((old, index) => index === renameIndex ? name : old)
+                    win.changed()
+                    return
+                }
+                win.spaces = win.spaces.concat([name])
+                win.switchSpace(win.spaces.length - 1)
+            }
+        }
+    }
+    function copyMarkdown() {
+        if (session.copyMarkdown(activePane.view.url, activePane.view.title)) copied.open()
+    }
+    function copyQuote() {
+        const url = activePane.view.url
+        activePane.view.runJavaScript("String(window.getSelection())", 1, selection => {
+            if (selection && session.copyQuote(url, selection)) copied.open()
+        })
+    }
+    function pasteAndGo() {
+        const address = session.pastedAddress(engineIndex)
+        if (address) activePane.submitAddress(address)
+    }
+    function suggestions(input) {
+        const q = input.trim().toLowerCase()
+        const found = []
+        const match = text => text.toLowerCase().includes(q)
+        if (q) {
+            const commands = [
+                [qsTr("Settings"), () => preferences.open()],
+                [qsTr("Space Settings and Profiles"), () => options.open()],
+                [qsTr("Paste and Go"), () => pasteAndGo()],
+                [qsTr("Copy URL as Markdown"), () => copyMarkdown()],
+                [qsTr("Copy URL as Quote"), () => copyQuote()],
+                [qsTr("Find Selection"), () => activePane.findSelection()],
+                [qsTr("Hard Reload"), () => activePane.view.reloadAndBypassCache()],
+                [qsTr("Clear Today"), () => batch.start(-1, false)],
+                [qsTr("Reset Pinned Tabs"), () => batch.start(-1, true)],
+                [qsTr("Pause All Media"), () => pauseMedia()],
+                [qsTr("Switch to Recent Tab"), () => recentTab()],
+                [qsTr("Developer Tools"), () => activePane.toggleTools()],
+                [qsTr("Save Page As"), () => chooseOutput("page")],
+                [qsTr("Print to PDF"), () => chooseOutput("pdf")],
+                [qsTr("Choose Download Folder"), () => chooseDownloads()],
+                [qsTr("Clear Cookies and Cache"), () => { erase.profile = activePane.paneProfile; erase.open() }],
+                [qsTr("Boost This Site"), () => editBoost()],
+                [qsTr("Keyboard Shortcuts"), () => showShortcuts()],
+                [qsTr("New Little Window"), () => littleWindow()],
+                [qsTr("Close Little Windows"), () => closeLittleWindows()],
+                [qsTr("Air Traffic Control · Route External Links"), () => editRoutes()],
+                [qsTr("Site Search Shortcuts"), () => editSearch()],
+                [qsTr("Delete Space"), () => { if (spaces.length > 1) deleteSpace.open() }],
+                [qsTr("Task Manager · Memory Saver and Power Saving"), () => showTasks()],
+                [qsTr("Suspend Idle Tabs Now"), () => { showTasks(); if (adaptive.enabled) adaptive.sweep(true) }],
+                [qsTr("Reader"), () => readPage()],
+                [qsTr("Capture Region"), () => captureRegion()],
+                [qsTr("New Space"), () => naming.start(null)],
+                [qsTr("New Private Window"), () => session.openPrivateWindow()],
+                [qsTr("Toggle Sidebar"), () => { sidebar = !sidebar; saveTimer.restart() }],
+                [qsTr("Toggle Split View"), () => toggleSplit()],
+                [qsTr("Flip Split Orientation"), () => { if (!split) toggleSplit(); flipSplit() }],
+                [qsTr("Downloads"), () => downloads.open()],
+                [qsTr("History"), () => library.showSection(0)],
+                [qsTr("Archive"), () => library.showSection(1)],
+                [qsTr("Restore Last Closed Tab"), () => restoreTab()],
+                [qsTr("Duplicate Tab"), () => newTab(current.url)],
+                [qsTr("Collapse All Folders"), () => foldAll(true)],
+                [qsTr("Expand All Folders"), () => foldAll(false)]
+            ]
+            for (const [title, run] of commands)
+                if (match(title)) found.push({title, run, kind:qsTr("Command")})
+            spaces.forEach((title, i) => {
+                if (match(title)) found.push({title, kind:qsTr("Space"), run:() => switchSpace(i)})
+            })
+        }
+        const open = new Set()
+        for (const t of tabs) {
+            open.add(t.url)
+            if (match(caption(t)) || match(t.url) || (t.folder && match(t.folder)))
+                found.push({title:caption(t), kind:spaces[t.space], run:() => selectTab(t.id)})
+        }
+        if (q) for (const h of history)
+            if ((h.account || 0) === profileId && !open.has(h.url) && (match(h.title) || match(h.url)))
+                found.push({title:h.title || h.url, kind:qsTr("History"), run:() => newTab(h.url)})
+        return found
+    }
+    Popup {
+        id: command
+        onOpened: query.forceActiveFocus()
+        anchors.centerIn: parent
+        width: Math.min(540, win.width - 60)
+        modal: true
+        focus: true
+        padding: 14
+        background: Rectangle {
+            color: win.desktopColors ? theme.background : "#fafafe"
+            border.color: Qt.alpha(win.ink, 0.12)
+            radius: 18
+        }
+        ColumnLayout {
+            width: command.availableWidth
+            TextField {
+                id: query
+                property string scope: ""
+                readonly property string offer: command.visible ?
+                    session.siteSearch(scope || text, "", true, win.keywords, win.chatSearch) : ""
+                Keys.onTabPressed: event => {
+                    event.accepted = !scope && !!offer
+                    if (event.accepted) { scope = text; clear() }
+                }
+                Keys.onPressed: event => {
+                    if (event.key === Qt.Key_Backspace && scope && !text) {
+                        text = scope
+                        scope = ""
+                        event.accepted = true
+                    }
+                }
+                font.pixelSize: 18
+                color: win.ink
+                placeholderTextColor: Qt.alpha(win.ink, 0.56)
+                implicitHeight: 44
+                background: Rectangle { radius: 9; color: Qt.alpha(win.ink, 0.05) }
+                objectName: "query"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Search or enter an address")
+                onAccepted: {
+                    if (scope && !text.trim()) return
+                    let target = scope ? session.siteSearch(scope, text, false, win.keywords, win.chatSearch)
+                                       : session.destination(text || "about:blank", win.engineIndex)
+                    if (target) {
+                        command.close()
+                        win.newTab(target)
+                    }
+                }
+                Keys.onDownPressed: results.forceActiveFocus()
+            }
+            Label {
+                Layout.fillWidth: true
+                color: win.ink
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                visible: !!query.offer
+                text: query.scope ? query.offer + qsTr(" · Backspace to exit when empty") : "Tab   " + query.offer
+            }
+            ListView {
+                id: results
+                Layout.fillWidth: true
+                implicitHeight: Math.min(280, contentHeight)
+                clip: true
+                model: command.visible && !query.scope ? win.suggestions(query.text) : []
+                delegate: ItemDelegate {
+                    required property var modelData
+                    width: results.width
+                    background: Rectangle {
+                        color: Qt.alpha(win.ink, parent.hovered || (parent.ListView.isCurrentItem && results.activeFocus) ? 0.09 : 0)
+                        radius: 8
+                    }
+                    contentItem: RowLayout {
+                        Text {
+                            Layout.fillWidth: true
+                            text: modelData.title
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: win.ink
+                            font.pixelSize: 14
+                        }
+                        Text {
+                            Layout.maximumWidth: 150
+                            text: modelData.kind
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: win.ink
+                            opacity: 0.55
+                        }
+                    }
+                    onClicked: {
+                        const run = modelData.run
+                        command.close()
+                        run()
+                    }
+                }
+                Keys.onReturnPressed: if (currentItem) currentItem.clicked()
+                Keys.onUpPressed: event => {
+                    if (currentIndex === 0) query.forceActiveFocus()
+                    else event.accepted = false
+                }
+            }
+        }
+    }
+}

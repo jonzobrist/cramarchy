@@ -1,0 +1,78 @@
+--- a/src/Main.qml
++++ b/src/Main.qml
+@@ -286,14 +286,19 @@
+     }
+     function save() {
+         if (!ready || damaged || privateMode) return false
+-        saveFailed = !session.save(JSON.stringify({
++        saveFailed = !session.save(reviewJson())
++        if (!saveFailed) saveTimer.stop()
++        return !saveFailed
++    }
++    function reviewJson() { return JSON.stringify({
+             version: 1, spaces, space, profiles, profileIds, engines, palettes, downloadFolders, boosts, routes, providers, chatSearch, saverMode, keepHosts, quickLinks, littleMinutes, tabs, nextId, selectedId, archive, history, split, stacked, splitRatio,
+             searchEngine, archiveHours, resetPins, sidebar, sidebarWidth, desktopColors, sidebarRight, spaceIcons,
+             secondary: split ? safeUrl(right.view.url.toString()) : "about:blank"
+-        }))
+-        if (!saveFailed) saveTimer.stop()
+-        return !saveFailed
+-    }
++        }) }
++    property string cachedText: ""
++    function reviewEncode() {return reviewJson().length>0}
++    function reviewWrite() {return session.save(cachedText)}
++    function reviewSetup() {cachedText=reviewJson();return true}
+     function exportSidebar() {
+         const exported = tabs.filter(t => t.url !== "about:blank").map(t => ({
+             space: t.space, title: t.alias || t.title, url: t.home || t.url, home: t.home,
+--- a/tests/browser.cpp
++++ b/tests/browser.cpp
+@@ -35,6 +35,48 @@
+     }
+ 
+ private slots:
++    void review()
++    {
++        BrowserWindow browser;
++        auto w = qobject_cast<QQuickWindow *>(browser.engine.rootObjects().value(0));
++        QVERIFY(w && readyForKeys(w));
++        auto bench = [&](const char *label,const char *code) {
++            QQmlExpression expr(qmlContext(w),w,code);
++            QList<double> samples;
++            for(int i=0;i<23;++i){
++                QElapsedTimer timer;
++                timer.start();
++                auto v=expr.evaluate();
++                auto ms=timer.nsecsElapsed()/1e6;
++                QVERIFY2(!expr.hasError(),qPrintable(expr.error().toString()));
++                QVERIFY(v.toBool());
++                if(i>=3) samples.append(ms);
++                QCoreApplication::processEvents();
++            }
++            std::sort(samples.begin(),samples.end());
++            qInfo()<<"BENCH"<<label<<(samples.at(9)+samples.at(10))/2<<samples.at(18);
++        };
++        for (auto [n,a]: {std::pair(20,0),std::pair(1000,0),std::pair(1000,10000),std::pair(20,10000)}) {
++            auto setup = QString(R"JS((function(){
++                let make = i=>({id:i+1, space:0,url:'http://127.0.0.1:1/story/'+i, title:'Page '+i,
++                    home:'',folder:'',favorite:false,visited:Date.now()});
++                let t=[tabs[0]];for(let i=1;i<%1;i++) t.push(make(i));
++                let x=[];for(let k=0;k<%2;k++) x.push(make(k+%1));
++                tabs=t;archive=x;nextId=%1+%2+1;save();return !saveFailed;
++            })())JS").arg(n).arg(a);
++            QVERIFY(evaluate(w,setup).toBool());
++            QTest::qWait(350);
++            qInfo()<<"BENCH tabs archive bytes"<<n<<a<<browser.session.load().size();
++            QVERIFY(evaluate(w,"reviewSetup()").toBool());
++            bench("encode","reviewEncode()");
++            bench("write","reviewWrite()");
++            bench("save","(function(){current.visited=Date.now();save();return !saveFailed})()");
++            bench("relabel","(function(){current.alias=String(Date.now());changed();return rows.length>0})()");
++            bench("search","suggestions('page').length>0");
++            bench("scan","(function(){manageBackground();return true})()");
++        }
++    }
++
+     void init()
+     {
+         Session session;
