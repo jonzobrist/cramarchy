@@ -5,6 +5,7 @@ import QtWebEngine
 
 ApplicationWindow {
     id: little
+    font: browser.font
     required property var browser
     required property var account
     required property string address

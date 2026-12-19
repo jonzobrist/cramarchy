@@ -9,10 +9,17 @@ Popup {
     dim: false
     background: Rectangle { color: "#22000000"; border.color: "white" }
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-    property var page
-    function start(view) {
+    property var source: null
+    property int generation: 0
+    property string address: ""
+    property int requestId: 0
+    function start(pane) {
+        ++requestId
+        const view = pane.view
         const corner = view.mapToItem(parent, 0, 0)
-        page = view
+        source = pane
+        generation = pane.generation
+        address = view.url.toString()
         x = corner.x
         y = corner.y
         width = view.width
@@ -21,13 +28,16 @@ Popup {
     }
     signal completed(bool success)
     function copy(area) {
-        const view = page
-        const address = view.url.toString()
+        const pane = source
+        const token = generation
+        const url = address
+        const request = requestId
         const size = Qt.size(width, height)
         close()
-        if (area.width < 2 || area.height < 2) return
-        if (!view.grabToImage(result => {
-            completed(!!view && view.url.toString() === address && session.copyRegion(result.image, area, size))
+        if (area.width < 2 || area.height < 2 || !pane || !pane.acceptsReply(token, url)) return
+        if (!pane.view.grabToImage(result => {
+            if (request !== requestId || !pane || !pane.acceptsReply(token, url)) return
+            completed(session.copyRegion(result.image, area, size))
         })) completed(false)
     }
     contentItem: MouseArea {
@@ -56,5 +66,5 @@ Popup {
             background: Rectangle { radius: 10; color: "#272734" }
         }
     }
-    onClosed: page = null
+    onClosed: source = null
 }

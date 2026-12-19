@@ -33,9 +33,11 @@ public:
             return;
         QDir().mkpath(directory);
         writable = lock.tryLock();
-        if (writable && Store::active(directory)) {
-            QFile marker(directory+"/storage.sqlite");
-            if (!marker.open(QIODevice::ReadOnly) || marker.readAll()!="1\n") { writable=false; return; }
+        sqliteRequired = Store::active(directory);
+        if (sqliteRequired) {
+            // Even a broken marker forbids fallback to pre-migration copies.
+            if (!writable) return;
+            if (!Store::validMarker(directory)) { writable=false; return; }
             database=std::make_unique<Store>(directory);
             connect(database.get(), &Store::writeFailed, this, &Session::writeFailed, Qt::QueuedConnection);
         }
@@ -47,10 +49,12 @@ public:
     Q_INVOKABLE bool writePending() const { return database && database->busy(); }
     Q_SIGNAL void writeFailed();
     Q_INVOKABLE bool persist(const QString &metadata, const QString &tabs, const QString &archive,
-                             const QString &history, const QString &updates, bool wait) {
+                             const QString &history, const QString &updates, bool wait, bool clear=false,
+                             const QString &archiveEdit=QString(), int moveId=0,
+                             const QString &fromSpace=QString()) {
         if (!database || !writable) return false;
         return database->write({metadata.toUtf8(), tabs.toUtf8(), archive.toUtf8(),
-                                history.toUtf8(), updates.toUtf8()},wait);
+                                history.toUtf8(), updates.toUtf8(),clear,archiveEdit.toUtf8(),moveId,fromSpace.toUtf8()},wait);
     }
     bool usable() const { return ephemeral || writable; }
 
@@ -112,12 +116,11 @@ public:
             return true;
         if (!writable)
             return false;
-        snapshot.clear();
-        bool ok = !database || database->truncateJournal();
-        if (database && QFile::exists(path) && !QFile::remove(path)) ok = false;
+        if (database) return database->finishCleanup();
         const auto backup = path + ".bak";
-        if (QFile::exists(backup) && !QFile::remove(backup)) ok = false;
-        return ok;
+        if (QFile::exists(backup) && !QFile::remove(backup)) return false;
+        snapshot.clear();
+        return true;
     }
 
     Q_INVOKABLE bool openPrivateWindow()
@@ -137,7 +140,9 @@ public:
             if (!Store::valid(bytes)) { writable=false; return QStringLiteral("{unreadable"); }
             return QString::fromUtf8(bytes);
         }
-        if (backup && unsupportedPrimary) return {};
+        if (sqliteRequired)
+            return backup ? QString() : QStringLiteral("{unreadable");
+        if (backup && fallbackBlocked) return {};
         QFile file(backup ? path + ".bak" : path);
         if (!file.exists())
             return {};
@@ -145,10 +150,11 @@ public:
             writable = false;
             return {};
         }
-        const auto bytes = file.readAll();
-        if (!backup && Store::unsupported(bytes)) {
-            unsupportedPrimary = true;
+        const auto bytes = Store::importJson(file.readAll());
+        if (Store::blocksFallback(bytes)) {
+            if (!backup) fallbackBlocked = true;
             writable = false;
+            return QStringLiteral("{unreadable");
         }
         if (file.error() != QFileDevice::NoError || !(file.permissions() & QFileDevice::WriteUser)) {
             writable = false;
@@ -157,13 +163,16 @@ public:
         return QString::fromUtf8(bytes);
     }
 
-    Q_INVOKABLE bool save(const QString &json)
+    Q_INVOKABLE bool save(const QString &json, bool clear=false)
     {
         if (ephemeral)
             return true;
         if (!writable)
             return false;
         if (database) return false;
+        // A privacy save must never rotate the pre-clear snapshot into
+        // fallback storage. Remove stale fallback before replacing the primary.
+        if (clear) return writeFile(path,json.toUtf8(),true);
         if (!snapshot.isEmpty()) {
             if (!writeFile(path + ".bak", snapshot))
                 return false;
@@ -180,13 +189,15 @@ public:
     }
 
 private:
-    static bool writeFile(const QString &target, const QByteArray &data)
+    bool writeFile(const QString &target, const QByteArray &data, bool clear=false)
     {
         QSaveFile file(target);
         if (!file.open(QIODevice::WriteOnly))
             return false;
         file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-        return file.write(data) == data.size() && file.commit();
+        if (file.write(data)!=data.size() || !file.flush()) return false;
+        if (clear && !clearBackup()) return false;
+        return file.commit();
     }
 
 public:
@@ -408,7 +419,8 @@ private:
     QHash<int, QQuickWebEngineProfile *> profiles;
     QLockFile lock{path + ".lock"};
     bool writable = false;
-    bool unsupportedPrimary = false;
+    bool sqliteRequired = false;
+    bool fallbackBlocked = false;
     const bool ephemeral;
     QByteArray snapshot;
     std::unique_ptr<Store> database;

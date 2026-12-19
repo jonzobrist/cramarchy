@@ -10,16 +10,19 @@ ToolButton {
     implicitHeight: 30
     padding: 5
     icon.source: "qrc:/icons/" + glyph + ".svg"
-    icon.width: 17
-    icon.height: 17
-    icon.color: ink
+    icon.width: 18
+    icon.height: 18
+    icon.color: theme.cyberpunk && (hovered || visualFocus) ? theme.accent : ink
     opacity: enabled ? 1 : 0.32
     Accessible.name: hint
     ToolTip.visible: hovered && enabled && !!hint
     ToolTip.delay: 550
     ToolTip.text: hint
     background: Rectangle {
-        radius: 7
+        radius: 8
+        antialiasing: true
+        border.width: control.visualFocus ? 1 : 0
+        border.color: control.ink
         color: Qt.alpha(control.ink, control.down ? 0.2 : control.hovered ? 0.11 : 0)
     }
 }

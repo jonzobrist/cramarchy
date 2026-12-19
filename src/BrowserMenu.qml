@@ -1,32 +1,40 @@
 import QtQuick
 import QtQuick.Controls
 
-Menu {
+SurfaceMenu {
     id: menu
     required property var browser
-    MenuItem { text: qsTr("New tab     Ctrl+T"); onTriggered: browser.openCommand() }
-    MenuItem { text: qsTr("Little Window     Ctrl+Alt+N"); onTriggered: browser.littleWindow() }
-    MenuItem { text: qsTr("New private window"); onTriggered: session.openPrivateWindow() }
-    MenuItem { text: qsTr("Space settings and profiles…"); onTriggered: browser.editSpace() }
-    MenuItem { text: qsTr("Site search shortcuts…"); onTriggered: browser.editSearch() }
-    MenuItem { text: qsTr("Links from other apps…"); onTriggered: browser.editRoutes() }
-    MenuSeparator {}
-    MenuItem {
-        text: qsTr("Boost this site…")
+    ActionRow { text: qsTr("New tab"); keys: "Ctrl+T"; onTriggered: browser.openCommand() }
+    ActionRow { text: qsTr("Little Window"); keys: "Ctrl+Alt+N"; onTriggered: browser.littleWindow() }
+    ActionRow { text: qsTr("New private window"); keys: "Ctrl+Shift+N"; onTriggered: session.openPrivateWindow() }
+    ActionDivider {}
+    ActionRow { text: qsTr("Find on page"); keys: "Ctrl+F"; onTriggered: browser.activePane.findInPage() }
+    ActionRow { text: qsTr("Reader"); keys: "F9"; onTriggered: browser.readPage() }
+    ActionRow {
+        text: qsTr("Boost this site…"); keys: "Ctrl+Shift+B"
         enabled: !!session.webOrigin(browser.activePane?.view.url || "")
         onTriggered: browser.editBoost()
     }
-    MenuItem { text: qsTr("Reader     F9"); onTriggered: browser.readPage() }
-    MenuItem { text: qsTr("Capture region"); onTriggered: browser.captureRegion() }
-    MenuItem { text: qsTr("Find on page     Ctrl+F"); onTriggered: browser.activePane.findInPage() }
-    MenuItem { text: qsTr("Copy Markdown link"); onTriggered: browser.copyMarkdown() }
-    MenuItem { text: qsTr("Copy selected text as quote"); onTriggered: browser.copyQuote() }
-    MenuItem { text: qsTr("Save page…"); onTriggered: browser.chooseOutput("page") }
-    MenuItem { text: qsTr("Print to PDF…"); onTriggered: browser.chooseOutput("pdf") }
-    MenuItem { text: qsTr("Downloads folder…"); onTriggered: browser.chooseDownloads() }
-    MenuSeparator {}
-    MenuItem { text: qsTr("Task manager     Shift+Esc"); onTriggered: browser.showTasks() }
-    MenuItem { text: qsTr("Developer tools     F12"); onTriggered: browser.activePane.toggleTools() }
-    MenuItem { text: qsTr("Keyboard shortcuts     F1"); onTriggered: browser.showShortcuts() }
-    MenuItem { text: qsTr("Settings     Ctrl+,"); onTriggered: browser.openSettings() }
+    SurfaceMenu {
+        title: qsTr("Copy and export")
+        ActionRow { text: qsTr("Copy Markdown link"); keys: "Ctrl+Shift+M"; onTriggered: browser.copyMarkdown() }
+        ActionRow { text: qsTr("Copy selection as quote"); keys: "Ctrl+Shift+E"; onTriggered: browser.copyQuote() }
+        ActionRow { text: qsTr("Capture region"); keys: "Ctrl+Shift+X"; onTriggered: browser.captureRegion() }
+        ActionDivider {}
+        ActionRow { text: qsTr("Save page…"); keys: "Ctrl+Shift+S"; onTriggered: browser.chooseOutput("page") }
+        ActionRow { text: qsTr("Print to PDF…"); keys: "Ctrl+P"; onTriggered: browser.chooseOutput("pdf") }
+    }
+    ActionDivider {}
+    ActionRow { text: qsTr("Space settings and profiles…"); onTriggered: browser.editSpace() }
+    SurfaceMenu {
+        title: qsTr("Browser tools")
+        ActionRow { text: qsTr("Site search shortcuts…"); onTriggered: browser.editSearch() }
+        ActionRow { text: qsTr("Links from other apps…"); onTriggered: browser.editRoutes() }
+        ActionRow { text: qsTr("Downloads folder…"); onTriggered: browser.chooseDownloads() }
+        ActionDivider {}
+        ActionRow { text: qsTr("Task manager"); keys: "Shift+Esc"; onTriggered: browser.showTasks() }
+        ActionRow { text: qsTr("Developer tools"); keys: "F12"; onTriggered: browser.activePane.toggleTools() }
+    }
+    ActionRow { text: qsTr("Keyboard shortcuts"); keys: "F1"; onTriggered: browser.showShortcuts() }
+    ActionRow { text: qsTr("Settings"); keys: "Ctrl+,"; onTriggered: browser.openSettings() }
 }

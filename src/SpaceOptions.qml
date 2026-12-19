@@ -76,17 +76,22 @@ Dialog {
                 GradientStop { position: 1; color: dialog.browser.colors[paletteChoice.currentIndex]?.[3] || "white" }
             }
         }
-        Label { visible: dialog.browser.desktopColors; text: qsTr("Omarchy colors override space colors in Settings.") }
+        Label { visible: dialog.browser.desktopColors; text: qsTr("Choose Space gradients in Settings to show space colors.") }
     }
     onAccepted: {
         if (!valid) return
         const index = accounts.currentIndex
         const space = browser.space
-        if (adding) browser.createProfile(proposed)
-        else if (rename.checked) browser.profiles = browser.replaceAt(browser.profiles, index, proposed)
-        browser.engines = browser.replaceAt(browser.engines, space, engine.currentIndex - 1)
-        browser.palettes = browser.replaceAt(browser.palettes, space, paletteChoice.currentIndex)
-        browser.assignProfile(space, index)
-        browser.save()
+        const change = {
+            engines: browser.replaceAt(browser.engines, space, engine.currentIndex - 1),
+            palettes: browser.replaceAt(browser.palettes, space, paletteChoice.currentIndex)
+        }
+        if (adding) {
+            change.profiles = browser.profiles.concat([proposed])
+            change.profileKeys = browser.profileKeys.concat([session.newIdentity()])
+        } else if (rename.checked) {
+            change.profiles = browser.replaceAt(browser.profiles, index, proposed)
+        }
+        browser.assignProfile(space, index, change)
     }
 }

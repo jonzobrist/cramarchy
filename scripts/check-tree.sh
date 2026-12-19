@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 scripts/update-cra-core.sh --check
-for script in bin/* scripts/*.sh core/*.sh; do bash -n "$script"; done
+for script in bin/* scripts/*.sh core/*.sh tests/*.sh; do bash -n "$script"; done
 # The historical instrumentation targets v1.3.1. Shallow CI checkouts may lack that tag.
 patch=docs/reviews/1.3-benchmark.patch
 git apply --stat "$patch" >/dev/null

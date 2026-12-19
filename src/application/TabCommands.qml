@@ -81,7 +81,7 @@ QtObject {
             const item = w.archive.find(t => t.id === args.id)
             if (!item || tab) return "missing_archive"
             return commit({tabs:w.tabs.concat([item]), archive:w.archive.filter(t => t.id !== args.id),
-                           selectedId:item.id, space:item.space}, [])
+                           selectedId:item.id, space:item.space}, [], {remove:[item.id], prepend:[]})
         case "tab.move":
             if (!tab) return "missing_tab"
             if (dest < 0) return "missing_space"
@@ -90,7 +90,8 @@ QtObject {
             const crossing = (w.profileIds[tab.space] || 0) !== (w.profileIds[dest] || 0)
             const moved = Object.assign({}, tab, {space:dest})
             if (crossing) delete moved.sleep
-            return commit({tabs:w.tabs.map(t => t.id === tab.id ? moved : t)}, crossing ? [tab] : [])
+            return commit({tabs:w.tabs.map(t => t.id === tab.id ? moved : t)}, crossing ? [tab] : [],
+                          null, {item:moved, from:result.previousSpaceKey})
         case "space.merge":
         case "space.remove":
             const source = w.spaceKeys.indexOf(args.sourceKey)
@@ -109,8 +110,13 @@ QtObject {
         if (!removed.length) return ""
         const ids = new Set(removed.map(t => t.id))
         const ordered = removed.filter(t => t.url !== "about:blank").sort((a,b) => b.visited - a.visited)
-        return commit({tabs:browser.tabs.filter(t => !ids.has(t.id)),
-                       archive:ordered.concat(browser.archive).slice(0, session.archiveLimit)}, removed)
+        const prepend = ordered.slice(0, session.archiveLimit)
+        const kept = session.archiveLimit - prepend.length
+        const remove = browser.archive.slice(kept).map(t => t.id)
+        const change = {tabs:browser.tabs.filter(t => !ids.has(t.id))}
+        if (!prepend.length && !remove.length) return commit(change, removed)
+        change.archive = prepend.concat(browser.archive.slice(0, kept))
+        return commit(change, removed, {remove, prepend})
     }
     function combine(source, dest, remove) {
         const w = browser
@@ -120,26 +126,35 @@ QtObject {
         }
         const crossing = (w.profileIds[source] || 0) !== (w.profileIds[dest] || 0)
         const relocate = t => {
+            // Earlier spaces keep their position and account. Preserve their
+            // objects so a merge does not invalidate unrelated row bindings.
+            if (t.space < source) return t
             const item = Object.assign({}, t, {space:remap(t.space)})
             if (crossing && t.space === source) delete item.sleep
             return item
         }
         const affected = w.tabs.filter(t => t.space === source)
-        const archived = remove ? affected.filter(t => t.url !== "about:blank").concat(w.archive) : w.archive
+        const closing = remove ? affected.filter(t => t.url !== "about:blank") : []
+        const archived = closing.length ? closing.concat(w.archive) : w.archive
         const omit = values => values.filter((_,i) => i !== source)
         const routes = w.spaces.map((_,i) => !remove && i === dest ?
             (w.routes[i] || []).concat(w.routes[source] || []) : w.routes[i] || [])
-        return commit({
+        const change = {
             tabs:w.tabs.filter(t => !remove || t.space !== source).map(relocate),
-            archive:archived.slice(0,session.archiveLimit).map(relocate),
             routes:omit(routes), profileIds:omit(w.profileIds), engines:omit(w.engines),
             palettes:omit(w.palettes), space:remap(w.space), spaceKeys:omit(w.spaceKeys),
             spaceIcons:omit(w.spaces.map((_,i) => w.spaceIcon(i))), spaces:omit(w.spaces)
-        }, remove || crossing ? affected : [])
+        }
+        // Removing a trailing space with no archived items leaves all
+        // archived positions unchanged. Do not copy or resend the list.
+        if (archived !== w.archive || archived.length > session.archiveLimit ||
+            archived.some(t => t.space >= source))
+            change.archive = archived.slice(0,session.archiveLimit).map(relocate)
+        return commit(change, remove || crossing ? affected : [])
     }
     // Derive the entire replacement selection before writing. A failed checkpoint
     // must leave even the active view, drafts and the old profile bindings intact.
-    function commit(change, release) {
+    function commit(change, release, archiveEdit = null, move = null) {
         const w = browser
         const space = change.space ?? w.space
         let id = change.selectedId ?? w.selectedId
@@ -151,16 +166,18 @@ QtObject {
                 id = w.nextId
                 change.tabs.push(blank(id, space, "about:blank"))
                 change.nextId = id + 1
+                move = null // Adding a replacement tab changes membership.
             }
         }
         change.selectedId = id
-        if (!w.checkpoint(change)) return "save_failed"
+        if (!w.checkpoint(change, false, archiveEdit, move)) return "save_failed"
         const activate = id !== w.selectedId || release.some(t => t.id === id)
         for (const t of release) w.releasePage(t)
         if (change.spaces) w.folded = ({})
         for (const key of Object.keys(change)) {
             if (key !== "selectedId") w[key] = change[key]
         }
+        w.published(change)
         if (activate) w.activateTab(id)
         return ""
     }

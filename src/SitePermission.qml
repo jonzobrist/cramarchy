@@ -13,6 +13,11 @@ Dialog {
     property var pending: null
     property string capability
 
+    signal mediaGranted()
+    function cancel() {
+        decide(false)
+        close()
+    }
     function ask(request) {
         if (pending || !parent.visible) {
             request.deny()
@@ -36,7 +41,13 @@ Dialog {
         const request = pending
         pending = null
         if (!request || !request.isValid) return
-        if (allowed) request.grant()
+        if (allowed) {
+            if ([WebEnginePermission.PermissionType.MediaAudioCapture,
+                 WebEnginePermission.PermissionType.MediaVideoCapture,
+                 WebEnginePermission.PermissionType.MediaAudioVideoCapture].includes(request.permissionType))
+                mediaGranted()
+            request.grant()
+        }
         else request.deny()
     }
     onAccepted: decide(true)

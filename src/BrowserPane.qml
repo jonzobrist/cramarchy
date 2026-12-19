@@ -22,9 +22,14 @@ ColumnLayout {
         styledOrigin = config ? origin : ""
     }
     onBoostsChanged: if (page && paneProfile) applyBoost()
+    property string ownerSpaceKey: ""
+    property int generation: 0
+    property bool rendererLost: false
+    property var closeDone: null
+    property bool cancelledClose: false
     property bool captureRequested: false
     property bool formNavigation: false
-    readonly property bool sleepProtected: inspector.active || !!permission.pending || captureRequested || formNavigation
+    readonly property bool sleepProtected: rendererLost || !!closeDone || inspector.active || !!permission.pending || captureRequested || formNavigation
     function toggleTools() {
         inspector.active = !inspector.active
     }
@@ -41,8 +46,19 @@ ColumnLayout {
             newTodayTab(target)
         } else navigate(target)
     }
-    function findSelection() {
+    function acceptsReply(token, address) {
+        return token === generation && visible && selected && !rendererLost &&
+               address === page.url.toString()
+    }
+    function readSelection(callback) {
+        const token = generation
+        const url = page.url.toString()
         page.runJavaScript("String(window.getSelection())", 1, selection => {
+            if (pane && pane.acceptsReply(token, url)) callback(selection)
+        })
+    }
+    function findSelection() {
+        readSelection(selection => {
             search.text = selection || ""
             findInPage()
         })
@@ -60,8 +76,25 @@ ColumnLayout {
     }
     signal openLink(var request)
     signal closeRequested()
-    function askToClose() {
-        page.triggerWebAction(WebEngineView.RequestClose)
+    function finishClose(reason) {
+        const done = closeDone
+        closeDone = null
+        if (done) {
+            cancelledClose = true
+            done(reason)
+        }
+    }
+    function cancelOperations(reason = "cancelled") {
+        ++generation
+        if (permission.pending) permission.cancel()
+        finishClose(reason)
+        if (leave.request) leave.reject()
+    }
+    function askToClose(done) {
+        closeDone = done
+        cancelledClose = false
+        if (rendererLost) finishClose("accepted")
+        else page.triggerWebAction(WebEngineView.RequestClose)
     }
     function exitFullscreen() {
         page.triggerWebAction(WebEngineView.ExitFullScreen)
@@ -98,10 +131,11 @@ ColumnLayout {
     Rectangle {
         visible: !page.isFullScreen
         Layout.fillWidth: true
-        implicitHeight: 34
-        topLeftRadius: 7
-        topRightRadius: 7
-        color: pane.barColor
+        implicitHeight: 38
+        topLeftRadius: 10
+        topRightRadius: 10
+        antialiasing: true
+        color: theme.cyberpunk ? Qt.tint(pane.barColor, Qt.alpha(theme.foreground, 0.055)) : pane.barColor
         RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 6
@@ -148,6 +182,7 @@ ColumnLayout {
                         height: 30
                         verticalAlignment: Text.AlignVCenter
                         font.pixelSize: 13
+                        font.weight: Font.Medium
                         color: pane.ink
                         text: session.siteName(page.url)
                         textFormat: Text.PlainText
@@ -218,7 +253,7 @@ ColumnLayout {
         implicitHeight: 2
         color: pane.selected ? theme.accent : theme.background
     }
-    Menu {
+    SurfaceMenu {
         id: historyMenu
         property bool back: true
         function showHistory(previous) {
@@ -228,7 +263,7 @@ ColumnLayout {
         Instantiator {
             active: historyMenu.visible
             model: historyMenu.back ? page.history.backItems : page.history.forwardItems
-            delegate: MenuItem {
+            delegate: ActionRow {
                 required property string title
                 required property url url
                 required property int offset
@@ -239,8 +274,39 @@ ColumnLayout {
             onObjectRemoved: (index, item) => historyMenu.removeItem(item)
         }
     }
-    SitePermission { id: permission }
-    onVisibleChanged: if (!visible && permission.pending) permission.reject()
+    SitePermission {
+        id: permission
+        onMediaGranted: pane.captureRequested = true
+    }
+    Dialog {
+        id: leave
+        objectName: "confirmPageClose"
+        width: Math.min(380, (Overlay.overlay?.width || 420) - 40)
+        property var request: null
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        title: qsTr("Leave this page?")
+        contentItem: Label { text: qsTr("Unsaved changes may be lost.") }
+        standardButtons: Dialog.Yes | Dialog.No
+        function resolve(allow) {
+            const pending = request
+            request = null
+            if (!pending) return
+            if (allow) pending.dialogAccept()
+            else {
+                const done = pane.closeDone
+                pending.dialogReject()
+                // Chromium unwinds beforeunload asynchronously. Keep duplicate
+                // close actions coalesced until the renderer responds again.
+                if (done) page.runJavaScript("0", 1, () => {
+                    if (pane && pane.closeDone === done) pane.finishClose("refused")
+                })
+            }
+        }
+        onAccepted: resolve(true)
+        onRejected: resolve(false)
+    }
+    onVisibleChanged: if (!visible) cancelOperations()
     Item {
         Layout.fillWidth: true
         Layout.fillHeight: true
@@ -271,19 +337,37 @@ ColumnLayout {
             onLinkHovered: target => destination.text = target.toString()
             onFindTextFinished: result => matches.text = result.activeMatch + " / " + result.numberOfMatches
             onRenderProcessTerminated: (status, code) => {
+                pane.rendererLost = status !== WebEngineView.NormalTerminationStatus
+                pane.cancelOperations("renderer_lost")
+                pane.captureRequested = false
+                pane.formNavigation = false
                 if (page.isFullScreen) pane.fullscreenChangedByPage(false)
                 if (status !== WebEngineView.NormalTerminationStatus)
                     errorLabel.text = qsTr("Page stopped responding. Press Ctrl+R to reload.")
             }
             onActiveFocusChanged: if (activeFocus) pane.activated()
             onPermissionRequested: request => {
-                pane.captureRequested = true
+                if (!pane.visible || pane.rendererLost) { request.deny(); return }
                 permission.ask(request)
             }
             onNavigationRequested: request => {
                 if (request.isMainFrame) pane.formNavigation = request.hasFormData
             }
-            onWindowCloseRequested: pane.closeRequested()
+            onJavaScriptDialogRequested: request => {
+                if (request.type !== JavaScriptDialogRequest.DialogTypeBeforeUnload || !pane.closeDone) return
+                request.accepted = true
+                if (!pane.visible || leave.request) {
+                    pane.finishClose("refused")
+                    request.dialogReject()
+                    return
+                }
+                leave.request = request
+                leave.open()
+            }
+            onWindowCloseRequested: {
+                if (pane.closeDone) pane.finishClose("accepted")
+                else if (!pane.cancelledClose && !pane.rendererLost) pane.closeRequested()
+            }
             onNewWindowRequested: request => {
                 if (request.userInitiated) pane.openLink(request)
             }
@@ -292,6 +376,8 @@ ColumnLayout {
             }
             onLoadingChanged: request => {
                 if (request.status === WebEngineView.LoadSucceededStatus) {
+                    if (pane.rendererLost || request.url.toString() !== page.url.toString()) return
+                    pane.cancelledClose = false
                     page.runJavaScript(`if (globalThis.__craEdited === undefined) {
                         globalThis.__craEdited = false;
                         const changed = () => globalThis.__craEdited = true;
@@ -301,7 +387,11 @@ ColumnLayout {
                     pane.applyBoost()
                     pane.pageVisited(request.url.toString(), page.title)
                 }
-                if (request.status === WebEngineView.LoadStartedStatus && permission.pending) permission.reject()
+                if (request.status === WebEngineView.LoadStartedStatus) {
+                    pane.cancelOperations()
+                    pane.rendererLost = false
+                    pane.captureRequested = false
+                }
                 if (request.status === WebEngineView.LoadFailedStatus)
                     errorLabel.text = request.errorString
                 else if (request.status === WebEngineView.LoadStartedStatus)

@@ -11,6 +11,9 @@
   <file>TabSaver.qml</file>
   <file>Capture.qml</file>
   <file>Reader.qml</file>
+  <file>ActionRow.qml</file>
+  <file>ActionDivider.qml</file>
+  <file>SurfaceMenu.qml</file>
   <file>BrowserMenu.qml</file>
   <file>BoostEditor.qml</file>
   <file>Boost.js</file>

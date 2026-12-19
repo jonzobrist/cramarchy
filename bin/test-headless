@@ -3,16 +3,37 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ -x build/cra-browser-test ]] || { echo "Run bin/build first" >&2; exit 1; }
+case "${1:-}" in
+    "") mode=suite ;;
+    --staged) mode=stage; shift ;;
+    --browser) mode=browser; shift ;;
+    *) mode=invalid ;;
+esac
+if [[ $mode == invalid || ( $mode == browser && $# == 0 ) || ( $mode != browser && $# != 0 ) ]]; then
+    echo "Usage: bin/test-headless [--staged | --browser TEST ...]" >&2
+    exit 2
+fi
+export CRAMARCHY_TEST_MODE="$mode"
 mkdir -p build/tmp
 export TMPDIR="$PWD/build/tmp"
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 export CRAMARCHY_TEST_DIR="$dir" CRAMARCHY_ROOT="$PWD"
+if [[ $mode == browser ]]; then
+    printf '%s\0' "$@" >"$dir/cases"
+fi
 cat >"$dir/run" <<'RUN'
 #!/bin/bash
 cd "$CRAMARCHY_ROOT" || exit 1
 export QT_QPA_PLATFORM=wayland CRAMARCHY_TEST_CLIPBOARD=1
-bin/test --repeat "until-fail:${REPEAT:-1}" -V > "$CRAMARCHY_TEST_DIR/result" 2>&1
+if [[ "$CRAMARCHY_TEST_MODE" == browser ]]; then
+    mapfile -d '' -t cases <"$CRAMARCHY_TEST_DIR/cases"
+    build/cra-browser-test "${cases[@]}"
+elif [[ "$CRAMARCHY_TEST_MODE" == stage ]]; then
+    bash tests/stage.sh
+else
+    bin/test --repeat "until-fail:${REPEAT:-1}" -V
+fi > "$CRAMARCHY_TEST_DIR/result" 2>&1
 echo $? >"$CRAMARCHY_TEST_DIR/status"
 swaymsg exit
 RUN

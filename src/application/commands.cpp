@@ -1,5 +1,6 @@
 #include "commands.h"
 #include "../storage/store.h"
+#include "../memory/measurements.h"
 #include <QDir>
 #include <QJsonDocument>
 #include <QStorageInfo>
@@ -47,6 +48,8 @@ int Commands::execute(Action action,const QString &directory,bool asJson) {
         report["availableMiB"]=kib(info,"MemAvailable");
         report["totalMiB"]=kib(info,"MemTotal");
         report["swapFreeMiB"]=kib(info,"SwapFree");
+        report["memoryPressure"]=Measurements::memoryPressure(contents("/proc/pressure/memory"));
+        report["swapActivity"]=Measurements::swapActivity(contents("/proc/vmstat"));
         ok=report["availableMiB"].toInt()>=0;
     } else if (action==Doctor) {
         const bool db=Store::active(directory);
@@ -56,23 +59,64 @@ int Commands::execute(Action action,const QString &directory,bool asJson) {
         report["locked"]=QFile::exists(path+".lock");
         report["legacyRoot"]=directory.endsWith("/cra-omarchy");
         report["backupPresent"]=QFile::exists(path+".bak");
-        const auto residual=[&](const QString &base) {
-            return QFile::exists(base+"-journal") || QFile::exists(base+"-wal") || QFile::exists(base+"-shm");
+        const auto present=[](const QString &file) {
+            return QFile::exists(file) || QFileInfo(file).isSymLink();
         };
-        report["candidatePresent"]=QFile::exists(directory+"/browser.db.candidate") ||
+        const auto residual=[&](const QString &base) {
+            return present(base+"-journal") || present(base+"-wal") || present(base+"-shm");
+        };
+        report["candidatePresent"]=present(directory+"/browser.db.candidate") ||
                                    residual(directory+"/browser.db.candidate");
-        report["databasePresent"]=QFile::exists(directory+"/browser.db");
-        if (db) ok=Store::inspect(directory);
-        else if (exists) ok=Store::valid(contents(path));
+        report["databasePresent"]=present(directory+"/browser.db");
+        const bool backup=report["backupPresent"].toBool();
+        report["sessionCheck"]=db ? "sqlite-structure" : exists ? "json-structure" :
+                               backup ? "backup-only" : "fresh";
+        if (db) {
+            const auto inspection=Store::inspect(directory);
+            const bool pending=inspection==Store::Inspection::CleanupPending;
+            ok=pending || inspection==Store::Inspection::Healthy;
+            if (ok) {
+                report["cleanupPending"]=pending;
+                if (pending) report["nextStep"]="Close other windows and reopen normally to retry privacy cleanup. Do not restore retained JSON or backups.";
+            } else if (inspection==Store::Inspection::UnsupportedSchema) {
+                report["error"]="unsupported_database";
+                report["nextStep"]="Preserve the entire directory and use a version that supports this database. Do not change its schema number or restore stale JSON.";
+            } else {
+                report["error"]=!Store::validMarker(directory) ? "invalid_marker" :
+                                !report["databasePresent"].toBool() ? "missing_database" : "invalid_database";
+                report["nextStep"]="Close the browser and preserve the full data directory, including the marker and journals. Check a separate copy with a compatible version. Do not remove the marker or restore stale JSON.";
+            }
+        } else if (exists || backup) {
+            const auto primary=Store::importJson(contents(path));
+            ok=exists && Store::valid(primary);
+            if (!ok) {
+                const bool newer=Store::unsupported(primary);
+                const bool conflict=!newer && Store::blocksFallback(primary);
+                const bool usable=backup && Store::valid(Store::importJson(contents(path+".bak")));
+                report["backupValid"]=usable;
+                report["error"]=newer ? "unsupported_session" : conflict ? "invalid_ownership" : exists ? "invalid_session" : "missing_session";
+                report["nextStep"]=newer ? "Use a compatible browser version. Do not replace this session with its backup." :
+                    conflict ? "Preserve both files and verify tab, archive, space, profile and history mappings before recovery." :
+                    usable ? "Preserve both files before recovery. The backup passed structural checks but may omit recent edits." :
+                             "Preserve the data directory and check file permissions or a separate backup.";
+            }
+        }
         if (!db && (report["databasePresent"].toBool() || report["candidatePresent"].toBool() ||
                     residual(directory+"/browser.db"))) {
-            ok=false;
-            report["error"]="incomplete_migration";
+            report["migrationDebris"]=true;
+            if (ok) {
+                ok=false;
+                report["error"]="incomplete_migration";
+                report["sessionCheck"]="incomplete-migration";
+                report["nextStep"]=exists ?
+                    "No activation marker. JSON is selected. Close the browser and preserve the entire directory before comparing copies. Do not activate leftover databases." :
+                    "No marker or JSON session. Preserve the entire directory before launching. Verify database and journal copies separately.";
+            }
         }
-        report["sessionCheck"]=db ? "sqlite-structure" : exists ? "json-structure" : "fresh";
     } else if (action==Migrate || action==Rollback) {
         ok=Store::migrate(directory,action==Rollback);
         report["storage"]=Store::active(directory) ? "sqlite" : "json";
+        if (!ok) report["nextStep"]="Close all regular windows and run cramarchy doctor --json. Preserve the full directory before retrying. Leave the marker and journals in place.";
     } else return 2;
     report["ok"]=ok;
     if (!ok && !report.contains("error")) report["error"]="check_failed";

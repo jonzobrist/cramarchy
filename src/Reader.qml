@@ -12,7 +12,11 @@ Dialog {
     property string article: ""
     property int size: 19
     property bool dark: false
-    function read(view) {
+    property int requestId: 0
+    function read(pane) {
+        const request = ++requestId
+        const token = pane.generation
+        const view = pane.view
         const address = view.url.toString()
         view.runJavaScript(`(() => {
             const scope = document.querySelector("article") || document.querySelector("main,[role=main]") || document.body;
@@ -23,7 +27,7 @@ Dialog {
                 .map(e => e.innerText.trim()).filter(Boolean).join("\\n\\n");
             return (text || scope.innerText).slice(0, 1000000);
         })()`, 1, text => {
-            if (!view || view.url.toString() !== address) return
+            if (request !== requestId || !pane || !pane.acceptsReply(token, address)) return
             article = text || qsTr("No readable text found on this page.")
             open()
             scroll.contentItem.contentY = 0

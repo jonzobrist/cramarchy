@@ -10,3 +10,12 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/check-tree.sh
+  storage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qt6-base-dev libsqlite3-dev
+      - run: bin/test-storage

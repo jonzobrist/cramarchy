@@ -186,6 +186,13 @@ QColor Theme::accentForeground() const {
     return luminance(accent()) > .179 ? QColor("black") : QColor("white");
 }
 
+void Theme::setCyberpunk(bool enabled) {
+    if (m_cyberpunk == enabled) return;
+    m_cyberpunk = enabled;
+    reload();
+    emit cyberpunkChanged();
+}
+
 void Theme::reload() {
     const auto paths = m_watcher.files() + m_watcher.directories();
     if (!paths.isEmpty())
@@ -204,7 +211,12 @@ void Theme::reload() {
         if (QFileInfo::exists(path))
             m_watcher.addPath(path);
 
-    const Palette palette = readThemeColors(m_directory + "/theme/colors.toml");
+    static const Palette cyber{
+        {{"background", QColor("#090e1d")}, {"foreground", QColor("#e0f4ff")}, {"accent", QColor("#43f5ee")},
+         {"selection", QColor("#15364c")}, {"muted", QColor("#8ba3c2")}, {"magenta", QColor("#be97ff")},
+         {"cyan", QColor("#43f5ee")}, {"blue", QColor("#79acff")}, {"green", QColor("#68ffb4")},
+         {"red", QColor("#ff7596")}, {"yellow", QColor("#ffdf74")}, {"orange", QColor("#ffa678")}}, false};
+    const Palette palette = m_cyberpunk ? cyber : readThemeColors(m_directory + "/theme/colors.toml");
     const bool light = palette.colors.isEmpty() ? false : palette.light;
     if (palette.colors != m_colors || light != m_light) {
         m_colors = palette.colors;

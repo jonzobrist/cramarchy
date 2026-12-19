@@ -2,6 +2,23 @@
 
 ## 1.4.0-dev · in progress
 
+- Reopen sessions edited by 1.3.2 after SQLite rollback. Validate positional ownership before replacing orphaned tab, archive and history keys.
+
+- Coalesce duplicate tab closes, respect before-unload refusal and cancel stale permission and document callbacks. Keep a stopped renderer’s tab available for reload.
+
+- Preserve address drafts during space drags. Avoid resending committed collections and update only the affected SQLite rows for ordinary moves, closes and restores.
+
+- Link spaces to stable profile keys across reorder, restart and JSON export. Validate open tabs, archived items and history against their owners while preserving existing account directories.
+- Upgrade SQLite schemas 1 through 5 transactionally to schema 6. Store archived items and profile history in indexed rows and preserve their order on reverse export.
+- Keep history clearing scoped to the confirmed profile. Retry unfinished SQLite cleanup across restarts and prevent stale JSON backups from restoring cleared visits or archived items.
+
+- Report optional Linux memory pressure and swap page counters in `memory status --json`. The suspension policy is unchanged.
+
+- Save space reorders and profile changes before replacing the live mapping. Preserve the current view when the save fails.
+- Distinguish damaged ownership, backup-only sessions and missing SQLite files in doctor. Add an offline migration suite that runs without Swift or WebEngine.
+
+- Added a [Cyberpunk skin and desktop visual refresh](docs/reviews/1.4-visual.md) with grouped menus, aligned shortcuts and matching site marks across the sidebar and command palette.
+
 - Added per-tab suspension to the adaptive task manager. A manual request still checks for drafts, activity and keep-active sites.
 - Route tab and space actions through [local commands](docs/COMMANDS.md). Checkpoint batch operations before releasing pages.
 - Bound the SQLite save queue, enabled write-ahead logging for live sessions and added tests for short writes, interrupted transactions, pinned readers and stale journals.

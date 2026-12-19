@@ -4,6 +4,7 @@ import QtQuick.Controls
 
 Dialog {
     id: library
+    required property string profileKey
     required property var history
     required property var archive
     signal visit(string url)
@@ -15,6 +16,11 @@ Dialog {
     modal: true
     focus: true
     standardButtons: Dialog.Close
+    function confirmClear() {
+        confirm.section = sections.currentIndex
+        confirm.owner = profileKey
+        confirm.open()
+    }
     function showSection(index) {
         filter.clear()
         sections.currentIndex = index
@@ -79,15 +85,23 @@ Dialog {
         Button {
             text: sections.currentIndex === 0 ? qsTr("Clear history…") : qsTr("Clear archive…")
             visible: sections.currentIndex === 0 ? library.history.length > 0 : library.archive.length > 0
-            onClicked: confirm.open()
+            onClicked: library.confirmClear()
         }
     }
     Dialog {
         id: confirm
+        objectName: "confirmLibraryClear"
+        property int section
+        property string owner
         anchors.centerIn: Overlay.overlay
-        title: sections.currentIndex === 0 ? qsTr("Clear history for this profile?") : qsTr("Clear the archive across all spaces?")
+        title: section === 0 ? qsTr("Clear history for this profile?") : qsTr("Clear the archive across all spaces?")
         modal: true
         standardButtons: Dialog.Yes | Dialog.No
-        onAccepted: sections.currentIndex === 0 ? library.clearHistory() : library.clearArchive()
+        onAccepted: {
+            // A shortcut or external command can change the target while open.
+            if (section !== sections.currentIndex || !library.visible) return
+            if (section === 1) library.clearArchive()
+            else if (owner && owner === library.profileKey) library.clearHistory()
+        }
     }
 }

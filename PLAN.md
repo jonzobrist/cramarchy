@@ -64,21 +64,34 @@ Create src/application, src/storage, src/sidebar, src/browser, src/engine, src/m
 | --- | --- | --- |
 | Launcher and recovery | 1.3.2 handles private aliases, handoff, invalid arguments, read-only and damaged files | Keep the isolated process tests green on each package build |
 | Commands | [Local command registry](docs/COMMANDS.md) for tabs, spaces and suspension. Offline commands for storage and diagnostics | Add explicit consent for external callers, a general undo stack and replay protection beyond a single window |
-| Sidebar | ID lookup, row updates, space and profile keys | Replace positional relationships, test drag, focus and scrolling under churn |
-| Engine | Qt tab creation, activation, Peek attachment, release and stale event guards | Fake-host tests, crash recovery, permission handling and a proof with Chromium-owned tabs |
-| Storage | Optional WAL worker, transactional batch commands, migration and rollback. File size limits, interrupted writes and pinned-reader tests | Normalize remaining sections, run real full-volume and power-loss tests, verify backup recovery |
+| Sidebar | ID lookup, row updates, keyed tab and archive ownership | Test drag, focus and scrolling under churn |
+| Engine | Qt lifecycle guards, close negotiation, permission cancellation and renderer reload | ARM64 lifecycle tests, broader permissions and a proof with Chromium-owned tabs |
+| Storage | Optional WAL worker, indexed profile history and archive rows, migration and rollback. File size limits, interrupted writes and pinned-reader tests | Normalize remaining sections, run real full-volume and power-loss tests, verify backup recovery |
 | Performance | One outstanding asynchronous save, burst test and [100-sample storage measurements](docs/STORAGE.md) | Measure frame times, larger checkpoint stalls and real workloads at low memory |
 
 Keep JSON as the default and retain the 1.3.2 rollback build during this phase. Never launch an older binary against a migrated profile. Run the reverse export first.
 
-### First pull requests
+### Review and completion sequence · 17 December 2026
 
-1. Capture regression fixtures before moving behavior. Record sidebar order, active tab, focus, pinned home, archive, routes, storage identity and closed-window recovery. Include 20 and 1,000 tabs with empty and 10,000-item archives.
-2. Extract the command registry. Start with open, select, archive, restore, move, suspend and switch space. A command has a stable name, typed arguments, required capability, source, result, error code and undo policy. Resolve targets by ID. Use one transaction for batch operations. Prevent duplicate actions on retries.
-3. Extract a sidebar store and Qt list models. Replace the parallel arrays keyed by position with durable IDs and ordering fields. Keep profile storage directory names stable. Use row-specific role updates. Changing a title must not rebuild the folder tree, reset scrolling or steal focus.
-4. Define the browser adapter and wrap existing Qt pages. Exercise create, attach, visibility, close negotiation, permission decisions and renderer failure against a fake adapter and real loopback pages. Ignore stale events after a move, profile change or closed tab.
-5. Introduce the storage worker behind an interface. First replay mutations against disposable SQLite and compare logical snapshots to the existing JSON reader. Enable the new path only after migration and failure tests pass.
-6. Move remaining settings, transfer and policy code out of Main.qml incrementally. Keep the UI working at each merge. Postpone tree-wide renames until tests cover the extracted behavior.
+Reviewed `0fa1f22`, two commits after `v1.3.2`. The [window commands](docs/COMMANDS.md), Qt host and asynchronous writer already exist. Three gaps determine the order of work.
+
+- **Account identity comes first.** SQLite schema 6 binds open and archived IDs to space keys and history to permanent profile slots. It checks the [legacy position map](docs/STORAGE.md#space-ownership-and-reverse-export). The [database](src/storage/store.cpp) stores archive and history payloads individually. Changed collections still cross the UI boundary as complete arrays. A successful integrity check can miss a valid tab pointing at the wrong account. Compare logical ownership across both formats before changing storage.
+- **Measure blocking work separately.** The [largest fixture](docs/STORAGE.md) queued a visit update in 0.380 ms at p95, while waiting for commit took 17.997 ms. Destructive commands can wait for a previous save too. Measure the actual command through visible completion before deciding whether to move that wait off the UI thread.
+- **Make recovery a release decision.** The old launcher ignores the SQLite marker. Keeping JSON as the default still leaves opt-in users exposed during downgrade. Prove a safe return path before shipping migration to users.
+
+Each row is a reviewable change or test report. Check it off only with a tested revision and linked evidence. Dependencies refer to rows in this table.
+
+| Done | Step and dependency | Deliverable and acceptance test |
+| --- | --- | --- |
+| [x] | A · Baseline · [ARM64 results](docs/reviews/overnight.md) | Add a shared synthetic fixture and logical comparison helper to the storage and browser suites. Use two accounts with the same URL, distinct storage directories, reordered spaces, pins, folders, routes, selection and archived tabs. Capture JSON → SQLite → edited JSON → restart for 20 and 1,000 tabs crossed with 0 and 10,000 archived items. Prove the comparison rejects a swapped account even when counts match. |
+| [x] | B · Ownership after A · [Thoth results](docs/reviews/overnight.md) | Document the legacy position-to-key map and version the schema. Read legacy JSON and existing development databases. Convert references in one transaction, enforce ownership and preserve engine directory names. Test reorder, merge, removal, restart and reverse export. Reject ambiguous or dangling references without touching the source. |
+| [x] | C · Indexed collections after B · [Thoth results and sampled WAL peak](docs/reviews/overnight.md) | Move archive and profile history into indexed rows in separate changes. Compare order, retention, restore and clear against A. Trace writes to prove selection leaves both collections untouched. Record single restore and bulk archive latency, peak WAL size and checkpoint time. |
+| [ ] | D · Sidebar and commands after B · [Thoth and Bubbles timings, asynchronous prototype tested](docs/reviews/overnight.md) | Test drag, focus, scrolling and selection under concurrent title changes and failed moves. Measure the UI budgets below and end-to-end move, merge and archive with a queued save. If waits drop frames, prototype asynchronous acknowledgement and recheck target identity before release. Failure must preserve the original view. |
+| [x] | E · Host lifecycle after A · [Thoth and Bubbles fake and loopback results](docs/reviews/overnight.md) | Add a fake host and loopback tests for close refusal, renderer exit, cancelled permissions and delayed callbacks after move, profile change or close. Verify exactly one completion and no stale mutation or cross-account view. |
+| [ ] | F · Recovery after C–E · [Process interruption tested on Thoth, volume and power tests pending](docs/reviews/overnight.md) | Inject interruption around candidate creation, rename, marker changes, rollback and backup cleanup. Repeat on a disposable full volume and a controlled power-loss rig. Exercise damaged live DB recovery, concurrent writers and a pinned reader. Verify the authoritative copy after two restarts, preservation of edits, private isolation and no resurrection of cleared data. |
+| [ ] | G · Release after F · [Native staging results and remaining gaps](docs/reviews/overnight.md) | Run the release checklist below on a clean ARM64 candidate. Rehearse upgrade from the installed 1.3.2 build and verified reverse export before relaunching it in isolation. Record pass, failure or missing evidence for each gate. Hold 1.4 on unresolved integrity, isolation or recovery failures. Keep SQLite opt-in pending a separate default-change decision. |
+
+Start the 1.7 workload baseline and 2.0 extension experiment alongside A. Keep their results separate from G. Extract settings, transfers and policy from Main.qml as their behavior gains coverage. Reserve external command authorization for 1.5 and undoable repair batches for 1.6.
 
 ### Storage specification
 
@@ -108,7 +121,7 @@ Follow the [Omarchy Doctrine](https://omarchy.org/doctrine/). Give users sensibl
 
 ### Proposed command contract
 
-These examples describe planned interfaces. Run help without a display. Commands requiring a live session return a structured unavailable result if none exists. Reuse the running instance over the session bus so a second process never competes for the profile lock.
+The development build already provides offline doctor and system memory reports. The table describes the target contract, including browser-specific measurements and live commands. Run help without a display. Commands requiring a live session return a structured unavailable result if none exists. Reuse the running instance over the session bus so a second process never competes for the profile lock.
 
 | Example | Scope and expected behavior |
 | --- | --- |
@@ -147,9 +160,11 @@ Separate saved records, live browser views and actual renderer processes. Count 
 
 **Current behavior.** Adaptive mode checks available memory every ten seconds. At 2 GiB or more it protects three recent background pages and considers others after two minutes. Below 2 GiB it protects one and uses 30 seconds. Below 1 GiB it uses ten seconds without a recent-tab allowance. The [guide](docs/USAGE.md) documents page exclusions. In three headless runs one synthetic 64 MiB allocation yielded an approximately 89 MiB renderer that exited after suspension. Suspension was observed in 49–64 ms and local position restoration in 569–581 ms. This workload does not predict the cost of restoring an online app.
 
+The [system snapshot](docs/USAGE.md) reports optional Linux pressure stall averages and cumulative swap counters. These diagnostics are separate from the adaptive policy. See the [overnight test record](docs/reviews/overnight.md).
+
 **Next experiments**
 
-1. Add Linux pressure stall information, swap activity and per-process proportional memory to the existing available-memory signal. Use a rolling window, separate entry and recovery thresholds and a wake cooldown. Avoid repeatedly reloading and discarding a small set of tabs. Back off when the user is typing.
+1. Evaluate Linux pressure stall information, swap activity and per-process proportional memory alongside the existing available-memory signal. Use a rolling window, separate entry and recovery thresholds and a wake cooldown. Avoid repeatedly reloading and discarding a small set of tabs. Back off when the user is typing.
 2. Register every visible split, Peek, Little Window, inspector, extension view and in-flight transfer. Keep critical hosts, active calls, recording, media, drafts, permission prompts and uncertain eligibility protected. Confirm the checkpoint before discarding. Recheck the generation, focus and navigation immediately before releasing resources.
 3. Evaluate the upstream RetainedPageBudget and TabSleepPolicy against the local policy on the same workload. Begin with bounded batches. Release old discarded handles only when restoring history, profile identity and scroll position has been verified. Lazy-create secondary views. Measure per-profile spare pages before choosing to retain any.
 4. Prototype a low-resolution, local visual preview for users who opt in. Clearly label it as a noninteractive snapshot until the real page is ready. Use a byte-limited cache, expiry, profile scoping and deletion on data clearing. Exclude private pages, sensitive sites and forms. Never store executable page state or synthesize clicks against a preview. Prefer no preview when sensitivity is unknown.
@@ -204,9 +219,15 @@ For every release:
 - [ ] Rebuild a clean source archive. Stage an install and confirm desktop identity, icons, runtime lookup, upgrade and rollback. Keep package recipes and signing credentials outside the tree.
 - [ ] Publish measured results, open issues and known limitations. Never attach personal browsing data, credentials, private source dumps or real profile snapshots.
 
-## Immediate backlog
+## Tracking completion through 2.0
 
-1. Replace positional ownership with stable space and profile references on disk. Preserve the legacy profile directory map. Exercise rollback with reordered spaces and profile boundaries.
-2. Move archive and history from whole-section JSON to indexed rows. Measure large batch commits, journal growth and single-item restore latency.
-3. Add fake host tests for renderer termination, permission cancellation and late callbacks. Continue the Chromium-owned tab proof separately.
-4. Measure wake and working-set behavior under sustained memory pressure on the ARM64 laptop. Keep SQLite opt-in until recovery and migration gates pass.
+For each candidate, create a report under [docs/reviews](docs/reviews) with the revision, responsible maintainer, environment, fixtures, commands, expected and observed results, unresolved issues and release decision. The [CI workflow](.github/workflows/checks.yml) runs source checks and the offline storage matrix. Attach separate results from `bin/build`, `REPEAT=3 bin/test-headless`, `core/test-upstream.sh`, the Chromium control and real desktop checks. Re-run affected gates after fixes. Missing evidence stays open.
+
+| After | Next delivery in order | Decision to record |
+| --- | --- | --- |
+| 1.4 G | 1.5 · Extend doctor, then authorize live commands, then finish desktop and package checks | Compare keyboard, menu and CLI outcomes on one fixture. Require denied calls to leave state untouched. Track upstream package acceptance separately. |
+| 1.5 | 1.6 · Prove one offline repair from diagnosis through undo, then apply the same safeguards to each optional agent action | Record consent, cancellation, redaction and rollback results per action. Disable any action that fails. |
+| 1.6 | 1.7 · Compare the baseline with the proposed policy, then evaluate optional previews separately | Set memory and wake budgets from the baseline before tuning. Require the workloads above to pass without discarding protected pages or leaking private data. Retain the existing policy on failure. |
+| 1.7 | 2.0 · Repeat the engine proof with the release candidate and rehearse update and rollback | Publish the go or hold decision against every engine gate. A documented hold completes the evaluation and keeps Qt supported. |
+
+At each release, assign the selected parity workflows to that candidate and link their differential results. Keep untested workflows open in the inventory. The roadmap ends with a documented host decision. Full Arc or Cra parity requires separate reference evidence.

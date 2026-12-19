@@ -64,6 +64,8 @@ QtObject {
             const pane = browser.pages[tab.id]
             // Defer rejected pages so a few long-lived drafts cannot starve the rest.
             pane.nextSleepProbe = Date.now() + 120000
+            const document = pane.generation
+            let completed = false
             const address = tab.url
             const visited = tab.visited
             pane.view.runJavaScript(`(() => {
@@ -76,9 +78,10 @@ QtObject {
                     Array.from(document.querySelectorAll('video,audio')).some(e => !e.paused || e.srcObject)) return null;
                 return [window.scrollX,window.scrollY];
             })()`, 1, pos => {
-                if (ticket !== generation) return
+                if (ticket !== generation || completed) return
+                completed = true
                 if (pos && pos.length === 2 && Number.isFinite(pos[0]) && Number.isFinite(pos[1]))
-                    pending.push({tab,pane,address,visited,pos})
+                    pending.push({tab,pane,address,visited,pos,document})
                 if (--outstanding === 0) commit()
             })
         }
@@ -91,7 +94,7 @@ QtObject {
         const entries = pending
         pending = []
         const candidates = entries.filter(e => enabled && browser.tabs.includes(e.tab) &&
-            e.tab.visited === e.visited && e.tab.url === e.address && eligible(e.tab,e.pane))
+            e.pane && e.pane.generation === e.document && e.tab.visited === e.visited && e.tab.url === e.address && eligible(e.tab,e.pane))
         const safe = candidates.filter(e => {
             const view = e.pane.view
             view.lifecycleState = WebEngineView.LifecycleState.Frozen

@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtWebEngine
@@ -9,6 +10,9 @@ import "engine"
 
 ApplicationWindow {
     id: win
+    readonly property string uiFamily: Qt.fontFamilies().includes("Inter") ? "Inter" : Qt.application.font.family
+    font.family: theme.cyberpunk ? uiFamily : Qt.application.font.family
+    font.hintingPreference: Font.PreferVerticalHinting
     width: 1250
     height: 780
     minimumWidth: 660
@@ -18,6 +22,8 @@ ApplicationWindow {
     color: theme.background
     palette.window: theme.background
     palette.windowText: theme.foreground
+    palette.button: theme.cyberpunk ? theme.colors.selection : theme.background
+    palette.placeholderText: Qt.alpha(theme.foreground, 0.65)
     palette.buttonText: theme.foreground
     palette.text: theme.foreground
     palette.base: theme.background
@@ -38,8 +44,8 @@ ApplicationWindow {
     property var keepHosts: []
     Performance { id: tasks; browser: win }
     Reader { id: reader }
-    function readPage() { reader.read(activePane.view) }
-    function captureRegion() { capture.start(activePane.view) }
+    function readPage() { reader.read(activePane) }
+    function captureRegion() { capture.start(activePane) }
     Capture {
         id: capture
         onCompleted: success => {
@@ -156,9 +162,19 @@ ApplicationWindow {
     property var connectedProfiles: ({})
     property var downloadFolders: []
     property var saveView: null
+    property var savePane: null
+    function clearOutputTarget() {
+        saveView = null
+        savePane = null
+    }
+    Connections {
+        target: win.savePane
+        function onGenerationChanged() { win.clearOutputTarget() }
+    }
     property var folderTarget: null
     function chooseOutput(type) {
         if (transfer.busy) return
+        savePane = activePane
         saveView = activePane.view
         transfer.choose(type)
     }
@@ -169,6 +185,16 @@ ApplicationWindow {
     }
     Connections {
         target: transfer
+        function onBusyChanged() {
+            // The portal emits fileChosen synchronously after clearing busy.
+            // A cancellation has no fileChosen signal to release the target.
+            if (!transfer.busy) Qt.callLater(() => {
+                if (!transfer.busy) {
+                    win.clearOutputTarget()
+                    win.folderTarget = null
+                }
+            })
+        }
         function onFileChosen(action, path) {
             if (action === "downloadFolder" && win.folderTarget) {
                 win.folderTarget.downloadPath = path
@@ -182,7 +208,7 @@ ApplicationWindow {
             } else if (win.saveView) {
                 if (action === "pdf") win.saveView.printToPdf(path)
                 if (action === "page") win.saveView.save(path, WebEngineDownloadRequest.CompleteHtmlSaveFormat)
-                win.saveView = null
+                win.clearOutputTarget()
             }
         }
     }
@@ -214,12 +240,28 @@ ApplicationWindow {
         return copy
     }
     function releasePage(t) { tabHost.release(t.id) }
-    function assignProfile(index, id) {
-        if (!profiles[id] || !spaces[index] || (profileIds[index] || 0) === id) return
-        for (const t of tabs) if (t.space === index) releasePage(t)
-        profileIds = replaceAt(profileIds, index, id)
-        if (space === index) selectTab(selectedId)
-        changed()
+    function assignProfile(index, id, settings = {}) {
+        if (!spaces[index] || !(settings.profiles || profiles)[id]) return false
+        const crossing = (profileIds[index] || 0) !== id
+        const change = Object.assign({}, settings)
+        if (crossing) {
+            const reset = t => {
+                if (t.space !== index || !t.sleep) return t
+                const copy = Object.assign({}, t)
+                delete copy.sleep
+                return copy
+            }
+            change.profileIds = replaceAt(profileIds, index, id)
+            change.tabs = tabs.map(reset)
+            if (archive.some(t => t.space === index && t.sleep)) change.archive = archive.map(reset)
+        }
+        // Keep the original renderer and account alive until the full edit is durable.
+        if (!checkpoint(change)) return false
+        if (crossing) for (const t of tabs) if (t.space === index) releasePage(t)
+        for (const key of Object.keys(change)) win[key] = change[key]
+        published(change)
+        if (crossing && space === index) selectTab(selectedId)
+        return true
     }
     function createProfile(name) {
         name = name.trim()
@@ -276,7 +318,9 @@ ApplicationWindow {
     }
     property bool sidebar: true
     property real sidebarWidth: 260
-    property bool desktopColors: false
+    property string skin: "cyberpunk"
+    readonly property bool desktopColors: skin !== "spaces"
+    Binding { target: theme; property: "cyberpunk"; value: win.skin === "cyberpunk" }
     property bool sidebarRight: false
     property var spaceIcons: []
     readonly property var symbols: ["🎨","🌱","🏔","📚","🌎","🌙","💻","🎵","🎧","💼","🧪","☕","🚀","🏠","🌻","🍎"]
@@ -294,10 +338,27 @@ ApplicationWindow {
     SidebarRows { id: visibleRows; browser: win }
     SessionWriter { id: writer; browser: win }
     TabCommands { id: tabCommands; browser: win }
-    function checkpoint(change) {
+    property bool cleanupPending: false
+    function finishCleanup() {
+        cleanupPending = !session.clearBackup()
+    }
+    Timer {
+        interval: 3000
+        running: win.cleanupPending
+        repeat: true
+        onTriggered: win.finishCleanup()
+    }
+    function published(change) {
+        writer.published(change)
+        if (change.tabs || change.profileIds) {
+            tabHost.reconcile()
+            if (peek.page && !peek.page.stillAttached()) peek.close()
+        }
+    }
+    function checkpoint(change, clear = false, archiveEdit = null, move = null) {
         if (privateMode) return true
         if (!ready || damaged) return false
-        saveFailed = !writer.checkpoint(change)
+        saveFailed = !writer.checkpoint(change, clear, archiveEdit, move)
         if (!saveFailed) saveTimer.stop()
         return !saveFailed
     }
@@ -408,28 +469,32 @@ ApplicationWindow {
         return tabCommands.dispatch("space.switch", {spaceKey:spaceKeys[index]})
     }
     function reorderSpace(from, to) {
-        if (from === to || !spaces[from] || !spaces[to]) return
+        if (!Number.isInteger(from) || !Number.isInteger(to) || !spaces[from] || !spaces[to]) return false
+        if (from === to) return true
         const order = spaces.map((_, i) => i)
         order.splice(to, 0, order.splice(from, 1)[0])
-        const remap = spaces.map((_, i) => order.indexOf(i))
-        const currentSpace = remap[space]
-        for (const tab of tabs.concat(archive)) tab.space = remap[tab.space]
-        routes = order.map(i => routes[i] || [])
-        engines = order.map(i => engines[i] ?? -1)
-        profileIds = order.map(i => profileIds[i] || 0)
-        palettes = order.map(i => palettes[i] || 0)
-        spaceIcons = order.map(i => spaceIcon(i))
+        const remap = []
+        order.forEach((old, i) => remap[old] = i)
+        const relocate = tab => remap[tab.space] === tab.space ? tab :
+            Object.assign({}, tab, {space:remap[tab.space]})
+        const change = {
+            tabs:tabs.map(relocate),
+            routes:order.map(i => routes[i] || []), engines:order.map(i => engines[i] ?? -1),
+            profileIds:order.map(i => profileIds[i] || 0), palettes:order.map(i => palettes[i] || 0),
+            spaceIcons:order.map(i => spaceIcon(i)), spaceKeys:order.map(i => spaceKeys[i]),
+            spaces:order.map(i => spaces[i]), space:remap[space]
+        }
+        if (archive.some(t => remap[t.space] !== t.space)) change.archive = archive.map(relocate)
+        if (!checkpoint(change)) return false
         const folders = {}
         for (const key of Object.keys(folded)) {
             const slash = key.indexOf("/")
             folders[remap[Number(key.slice(0, slash))] + key.slice(slash)] = folded[key]
         }
         folded = folders
-        spaceKeys = order.map(i => spaceKeys[i])
-        spaces = order.map(i => spaces[i])
-        space = currentSpace
-        archive = archive.slice()
-        changed()
+        for (const key of Object.keys(change)) win[key] = change[key]
+        published(change)
+        return true
     }
     function removeSpace(source) {
         return tabCommands.dispatch("space.remove", {sourceKey:spaceKeys[source],
@@ -474,6 +539,7 @@ ApplicationWindow {
         spaces = spaces.concat([name])
         for (const tab of members) { tab.space = id; tab.folder = "" }
         changed()
+        tabHost.reconcile()
         switchSpace(id)
     }
     function pin(t, favorite) {
@@ -532,6 +598,9 @@ ApplicationWindow {
                 !state.profiles.every(n => typeof n === "string" && n.trim()))) return null
             if (state.profileIds !== undefined && (!Array.isArray(state.profileIds) ||
                 !state.profileIds.every(i => i === null || (Number.isInteger(i) && i >= 0 && i < (state.profiles?.length || 1))))) return null
+            // Session.load validates owner keys and history account references
+            // before permitting fallback to any backup.
+            if (state.history !== undefined && !Array.isArray(state.history)) return null
             const seen = new Set()
             for (const tab of state.tabs.concat(state.archive)) {
                 if (!Number.isSafeInteger(tab.id) || tab.id < 1 || tab.id >= state.nextId
@@ -562,7 +631,10 @@ ApplicationWindow {
         const raw = session.load()
         if (raw || session.load(true)) {
             let state = parseSession(raw)
-            if (state) session.rememberSession(raw)
+            if (state) {
+                session.rememberSession(raw)
+                if (session.sqlite) finishCleanup()
+            }
             else {
                 state = parseSession(session.load(true))
                 recovered = !!state
@@ -572,7 +644,8 @@ ApplicationWindow {
                 if ([0, 1, 2].includes(state.searchEngine)) searchEngine = state.searchEngine
                 if ([0, 12, 24, 168].includes(state.archiveHours)) archiveHours = state.archiveHours
                 sidebar = state.sidebar !== false
-                desktopColors = state.desktopColors === true
+                skin = ["cyberpunk", "omarchy", "spaces"].includes(state.skin) ? state.skin
+                    : state.desktopColors === true ? "omarchy" : "cyberpunk"
                 sidebarRight = state.sidebarRight === true
                 if (Number.isFinite(state.sidebarWidth)) sidebarWidth = session.sidebarWidth(state.sidebarWidth)
                 resetPins = state.resetPins === true
@@ -591,12 +664,17 @@ ApplicationWindow {
                 }
                 if (state.boosts && typeof state.boosts === "object") boosts = state.boosts
                 profiles = state.profiles || ["Default"]
-                profileIds = state.profileIds || []
                 if (Array.isArray(state.engines)) engines = state.engines.map(i => [0,1,2].includes(i) ? i : -1)
                 if (Array.isArray(state.palettes)) palettes = state.palettes.map(i => Number.isInteger(i) && colors[i] ? i : 0)
                 spaces = state.spaces
                 spaceKeys = alignKeys(spaces, state.spaceKeys)
                 profileKeys = alignKeys(profiles, state.profileKeys)
+                if (state.profileOwnership) {
+                    // Session.load already checked the directory slots and legacy mirror.
+                    const owners = new Map(state.profileOwnership.links)
+                    const indices = new Map(profileKeys.map((key,i) => [key,i]))
+                    profileIds = spaceKeys.map(key => indices.get(owners.get(key)))
+                } else profileIds = state.profileIds || []
                 if (Array.isArray(state.routes)) routes = spaces.map((_, i) =>
                     Array.isArray(state.routes[i]) ? state.routes[i].filter(h => typeof h === "string" && h && session.routeHost(h) === h) : [])
                 if (typeof state.providers === "string" && !session.parseProviders(state.providers).error)
@@ -608,11 +686,27 @@ ApplicationWindow {
                 if ([5,15,60,720].includes(state.littleMinutes)) littleMinutes = state.littleMinutes
                 if (Array.isArray(state.spaceIcons)) spaceIcons = state.spaceIcons.map(icon => symbols.includes(icon) ? icon : "")
                 nextId = state.nextId
+                // Resolve validated keys once. Runtime commands use positions and
+                // regenerate the persistence fields from their proposed order.
+                if (state.tabOwnershipVersion === 1) {
+                    const positions = new Map(spaceKeys.map((key,i) => [key,i]))
+                    for (const rows of [state.tabs, state.archive]) for (const t of rows) {
+                        t.space = positions.get(t.spaceKey)
+                        delete t.spaceKey
+                    }
+                }
                 archive = state.archive
                 tabs = state.tabs
-                if (Array.isArray(state.history))
-                    history = state.history.filter(h => h && typeof h.title === "string" &&
-                              typeof h.url === "string" && h.url === safeUrl(h.url)).slice(0, 500)
+                if (Array.isArray(state.history)) {
+                    if (state.historyOwnershipVersion === 1) {
+                        const slots = new Map(profileKeys.map((key,i) => [key,i]))
+                        for (const visit of state.history) {
+                            visit.account = slots.get(visit.profileKey)
+                            delete visit.profileKey
+                        }
+                    }
+                    history = state.history.slice(0, 500)
+                }
                 stacked = state.stacked === true
                 if (Number.isFinite(state.splitRatio)) splitRatio = Math.max(0.2, Math.min(0.8, state.splitRatio))
                 split = state.split
@@ -627,21 +721,25 @@ ApplicationWindow {
     }
     Library {
         id: library
+        profileKey: win.profileKeys[win.profileId] || ""
         history: win.history.filter(h => (h.account || 0) === win.profileId)
         archive: win.archive
         onVisit: url => win.newTab(url)
         onRestore: tabId => win.restoreTab(tabId)
         onClearArchive: {
-            if (win.checkpoint({archive:[]})) {
-                win.archive = []
-                if (!session.clearBackup()) win.saveFailed = true
+            const change = {archive:[]}
+            if (win.checkpoint(change, true)) {
+                win.archive = change.archive
+                win.published(change)
+                win.finishCleanup()
             }
         }
         onClearHistory: {
             const retained = win.history.filter(h => (h.account || 0) !== win.profileId)
-            if (win.checkpoint({history:retained})) {
+            if (win.checkpoint({history:retained}, true)) {
                 win.history = retained
-                if (!session.clearBackup()) win.saveFailed = true
+                win.published({history:retained})
+                win.finishCleanup()
             }
         }
     }
@@ -726,7 +824,7 @@ ApplicationWindow {
 
     function showPeek(url, request = null) {
         if (safeUrl(url) === "about:blank" || peek.visible) return
-        peek.origin = space
+        peek.origin = spaceKeys[space]
         const preview = tabComponent.createObject(peekHost, {tabId: -1, accountId: profileId})
         if (!preview) return
         peek.page = preview
@@ -737,18 +835,23 @@ ApplicationWindow {
     function promotePeek() {
         const preview = peek.page
         if (!preview || safeUrl(preview.view.url.toString()) === "about:blank") return
-        const tab = {id:nextId++, space:peek.origin, title:preview.view.title, url:preview.view.url.toString(),
+        const target = spaceKeys.indexOf(peek.origin)
+        if (target < 0 || (profileIds[target] || 0) !== preview.accountId) {
+            peek.close()
+            return
+        }
+        const tab = {id:nextId++, space:target, title:preview.view.title, url:preview.view.url.toString(),
                      favorite:false, folder:"", home:"", visited:Date.now()}
         peek.page = null
-        tabHost.attach(preview, tab.id)
         tabs = tabs.concat([tab])
+        tabHost.attach(preview, tab.id)
         peek.close()
         selectTab(tab.id)
     }
     Popup {
         id: peek
         property var page: null
-        property int origin: 0
+        property string origin: ""
         anchors.centerIn: parent
         width: Math.min(win.width - 48, 1024)
         height: win.height - 74
@@ -757,7 +860,7 @@ ApplicationWindow {
         focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         onClosed: {
-            if (page) { page.destroy(); page = null }
+            if (page) { page.cancelOperations(); page.destroy(); page = null }
             if (win.left) win.left.focusPage()
         }
         background: Rectangle { color: theme.background; radius: 13 }
@@ -777,7 +880,7 @@ ApplicationWindow {
             property var resumePoint: null
             property double nextSleepProbe: 0
             opensInToday: target => tabId > 0 && visible && !!win.current?.home && session.pinOpensTab(target, win.current.url)
-            onNewTodayTab: target => win.newTab(target)
+            onNewTodayTab: target => { if (stillAttached() && visible && !rendererLost) win.newTab(target) }
             required property int tabId
             anchors.fill: parent
             objectName: "left"
@@ -791,7 +894,7 @@ ApplicationWindow {
             paneProfile: win.profileFor(accountId)
             searchEngine: win.engineIndex
             onPageVisited: (address, pageTitle) => {
-                if (!stillAttached()) return
+                if (!stillAttached() || rendererLost || address !== view.url.toString()) return
                 nextSleepProbe = 0
                 const point = resumePoint
                 resumePoint = null
@@ -799,19 +902,30 @@ ApplicationWindow {
                     view.runJavaScript("if(location.href===" + JSON.stringify(point.url) + ")window.scrollTo(" + point.x + "," + point.y + ")",1)
                 win.rememberPage(address, pageTitle, accountId)
             }
-            function stillAttached() { return tabId < 0 ? peek.page === tab : tabHost.owns(tab) }
-            onFullscreenChangedByPage: enabled => { if (stillAttached()) win.fullscreen(tab, enabled) }
+            function stillAttached() {
+                if (tabId >= 0) return tabHost.owns(tab)
+                const index = win.spaceKeys.indexOf(peek.origin)
+                return peek.page === tab && index >= 0 && (win.profileIds[index] || 0) === accountId
+            }
+            onRendererLostChanged: if (rendererLost) {
+                resumePoint = null
+                if (win.cinema === tab) win.fullscreen(tab, false)
+            }
+            onFullscreenChangedByPage: enabled => {
+                if (stillAttached() && (enabled ? visible && !rendererLost : win.cinema === tab))
+                    win.fullscreen(tab, enabled)
+            }
             visible: tabId < 0 || win.selectedId === tabId
             selected: win.activePane === tab
-            onActivated: if (visible) win.activePane = tab
+            onActivated: if (visible && stillAttached()) win.activePane = tab
             view.settings.focusOnNavigationEnabled: false
             onCloseRequested: {
-                if (!stillAttached()) return
+                if (!stillAttached() || rendererLost) return
                 if (tabId < 0) peek.close()
                 else win.closeTab(win.tabById.get(tabId))
             }
             onOpenLink: request => {
-                if (!stillAttached() || !visible || accountId !== win.profileId) return
+                if (!stillAttached() || rendererLost || !visible || accountId !== win.profileId) return
                 if (tabId > 0 && request.destination === WebEngineNewWindowRequest.InNewWindow &&
                     win.safeUrl(request.requestedUrl.toString()) !== "about:blank") {
                     win.showPeek(request.requestedUrl.toString(), request)
@@ -825,14 +939,14 @@ ApplicationWindow {
                 target: tab.view
                 function onUrlChanged() {
                     const item = win.tabById.get(tab.tabId)
-                    if (item && tabHost.owns(tab) && win.ready) {
+                    if (item && !tab.rendererLost && tabHost.owns(tab) && win.ready) {
                         item.url = win.safeUrl(tab.view.url.toString())
                         win.touchTab(item)
                     }
                 }
                 function onTitleChanged() {
                     const item = win.tabById.get(tab.tabId)
-                    if (item && tabHost.owns(tab) && item.url !== "about:blank") {
+                    if (item && !tab.rendererLost && tabHost.owns(tab) && item.url !== "about:blank") {
                         item.title = tab.view.title
                         win.touchTab(item)
                     }
@@ -902,20 +1016,34 @@ ApplicationWindow {
         actions.popup(anchor, 0, anchor.height)
     }
     component SiteMark: Item {
+        id: badge
         required property var tab
+        readonly property string domain: session.siteName(tab.home || tab.url).replace(/^www[.]/, "")
+        readonly property int tone: (domain.charCodeAt(0) + domain.length * 3) % 6 || 0
+        readonly property color tint: ["#72e5dc", "#c6abff", "#ffadbd", "#ffce83", "#91c3ff", "#9de39d"][tone]
         Image {
             id: mark
             anchors.fill: parent
             sourceSize: Qt.size(32,32)
-            source: win.pages[parent.tab.id]?.view.icon || ""
+            mipmap: true
+            smooth: true
+            source: win.pages[badge.tab.id]?.view.icon || ""
         }
-        Text {
+        Rectangle {
             visible: mark.status !== Image.Ready
-            anchors.centerIn: parent
-            font.pixelSize: parent.width * 0.86
-            font.weight: Font.DemiBold
-            color: win.ink
-            text: (session.siteName(parent.tab.home || parent.tab.url).replace(/^www\./, "")[0] || "＋").toUpperCase()
+            anchors.fill: parent
+            radius: Math.round(width * 0.31)
+            antialiasing: true
+            color: theme.cyberpunk ? Qt.alpha(badge.tint, 0.16) : Qt.alpha(win.ink, 0.09)
+            Text {
+                anchors.centerIn: parent
+                font.family: win.font.family
+                renderType: Text.NativeRendering
+                font.pixelSize: Math.round(parent.width * 0.66)
+                font.weight: Font.DemiBold
+                color: theme.cyberpunk ? badge.tint : win.ink
+                text: (badge.domain[0] || "+").toUpperCase()
+            }
         }
     }
     Dialog {
@@ -938,37 +1066,41 @@ ApplicationWindow {
         }
         onAccepted: { tab.alias = tabName.text.trim(); win.touchTab(tab) }
     }
-    Dialog {
+    component Confirmation: Dialog {
+        id: confirmation
+        required property string message
+        anchors.centerIn: parent
+        width: Math.min(416, win.width - 48)
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: Label {
+            text: confirmation.message
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+        }
+    }
+    Confirmation {
         id: unloadDialog
         property var tab
-        anchors.centerIn: parent
         title: qsTr("Unload background tab?")
-        modal: true
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        Label { text: qsTr("Unsaved edits and navigation history will be lost.") }
+        message: qsTr("Unsaved edits and navigation history will be lost.")
         onAccepted: win.unload(tab)
     }
-    Dialog {
+    Confirmation {
         id: erase
         property var profile
-        anchors.centerIn: parent
-        modal: true
         title: qsTr("Clear cookies and HTTP cache?")
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        Label { text: qsTr("This signs you out of sites across the current profile. Local storage remains.") }
+        message: qsTr("This signs you out of sites across the current profile. Local storage remains.")
         onAccepted: { session.clearCookies(profile); profile.clearHttpCache() }
     }
-    Dialog {
+    Confirmation {
         id: batch
         property int keepId: -1
         property bool resetting: false
         function start(keep, reset) { keepId = keep; resetting = reset; open() }
-        anchors.centerIn: parent
-        modal: true
         title: resetting ? qsTr("Return pins to saved addresses?") :
                keepId < 0 ? qsTr("Archive Today in this space?") : qsTr("Archive other Today tabs?")
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        Label { text: qsTr("Unsaved page edits will be lost. Other spaces stay open.") }
+        message: qsTr("Unsaved page edits will be lost. Other spaces stay open.")
         onAccepted: resetting ? win.resetPinsInSpace() : win.archiveToday(keepId)
     }
     Dialog {
@@ -988,46 +1120,46 @@ ApplicationWindow {
             win.changed()
         }
     }
-    Menu {
+    SurfaceMenu {
         id: folderActions
         property string folder
-        MenuItem {
+        ActionRow {
             text: qsTr("Copy all links")
             onTriggered: {
                 const links = win.localTabs.filter(t => t.folder === folderActions.folder).map(t => t.home || t.url)
                 if (session.copyLinks(links)) copied.open()
             }
         }
-        MenuItem { text: qsTr("Turn folder into space"); onTriggered: win.folderToSpace(folderActions.folder) }
+        ActionRow { text: qsTr("Turn folder into space"); onTriggered: win.folderToSpace(folderActions.folder) }
     }
-    Menu {
+    SurfaceMenu {
         id: actions
         property var tabItem
-        MenuItem {
+        ActionRow {
             text: qsTr("Rename tab…")
             onTriggered: { renameTab.tab = actions.tabItem; renameTab.open() }
         }
-        MenuItem {
+        ActionRow {
             text: qsTr("Restore page title")
             visible: !!actions.tabItem?.alias
             onTriggered: { actions.tabItem.alias = ""; win.touchTab(actions.tabItem) }
         }
-        MenuItem {
+        ActionRow {
             text: qsTr("Peek")
             enabled: actions.tabItem?.url !== "about:blank"
             onTriggered: win.showPeek(actions.tabItem.url)
         }
-        MenuItem {
+        ActionRow {
             visible: !!actions.tabItem?.home
             text: qsTr("Edit pinned address…")
             onTriggered: { editPin.tab = actions.tabItem; editPin.open() }
         }
-        MenuItem {
+        ActionRow {
             text: qsTr("Archive other Today tabs…")
             onTriggered: batch.start(actions.tabItem.id, false)
         }
-        MenuItem { text: qsTr("Duplicate tab"); onTriggered: win.newTab(actions.tabItem.url) }
-        MenuItem {
+        ActionRow { text: qsTr("Duplicate tab"); onTriggered: win.newTab(actions.tabItem.url) }
+        ActionRow {
             text: qsTr("Open URL in second profile")
             enabled: actions.tabItem?.url !== "about:blank"
             onTriggered: {
@@ -1035,38 +1167,38 @@ ApplicationWindow {
                 right.navigate(actions.tabItem.url)
             }
         }
-        MenuItem {
+        ActionRow {
             text: actions.tabItem?.muted ? qsTr("Unmute tab") : qsTr("Mute tab")
             onTriggered: win.setMute(actions.tabItem, !actions.tabItem.muted)
         }
-        MenuItem {
+        ActionRow {
             text: qsTr("Unload tab…")
             enabled: actions.tabItem?.id !== win.selectedId && !!win.pages[actions.tabItem?.id]
             onTriggered: { unloadDialog.tab = actions.tabItem; unloadDialog.open() }
         }
-        MenuSeparator {}
-        MenuItem {
+        ActionDivider {}
+        ActionRow {
             enabled: actions.tabItem?.url !== "about:blank"
             text: actions.tabItem?.home && !actions.tabItem.favorite ? qsTr("Unpin") : qsTr("Pin tab")
             onTriggered: win.pin(actions.tabItem, false)
         }
-        MenuItem {
+        ActionRow {
             enabled: actions.tabItem?.url !== "about:blank"
             text: actions.tabItem?.favorite ? qsTr("Remove from favorites") : qsTr("Add to favorites")
             onTriggered: win.pin(actions.tabItem, true)
         }
-        MenuItem {
+        ActionRow {
             text: qsTr("Move to folder…")
             enabled: actions.tabItem?.url !== "about:blank"
             onTriggered: naming.start(actions.tabItem)
         }
-        Menu {
+        SurfaceMenu {
             id: spaceTargets
             title: qsTr("Move to space")
             enabled: win.spaces.length > 1
             Instantiator {
                 model: win.spaces
-                delegate: MenuItem {
+                delegate: ActionRow {
                     required property string modelData
                     required property int index
                     text: modelData
@@ -1083,7 +1215,7 @@ ApplicationWindow {
                 onObjectRemoved: (index, object) => spaceTargets.removeItem(object)
             }
         }
-        MenuItem {
+        ActionRow {
             text: qsTr("Set current page as pin")
             visible: !!actions.tabItem?.home && actions.tabItem.home !== actions.tabItem.url
             enabled: actions.tabItem?.url !== "about:blank"
@@ -1092,22 +1224,19 @@ ApplicationWindow {
                 win.changed()
             }
         }
-        MenuItem {
+        ActionRow {
             text: actions.tabItem?.home ? qsTr("Return to pinned page") : qsTr("Close tab")
             onTriggered: win.requestClose(actions.tabItem)
         }
     }
 
     SpaceOptions { id: options; browser: win }
-    Dialog {
+    Confirmation {
         id: crossMove
         property var tab
         property int destination
         title: qsTr("Move to another profile?")
-        anchors.centerIn: parent
-        modal: true
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        Label { text: qsTr("The address will reopen with different sign-ins. Unsaved edits will be lost.") }
+        message: qsTr("The address will reopen with different sign-ins. Unsaved edits will be lost.")
         onAccepted: win.moveTab(tab, destination)
     }
     Dialog {
@@ -1148,24 +1277,24 @@ ApplicationWindow {
         }
         onAccepted: win.removeSpace(win.space)
     }
-    Menu {
+    SurfaceMenu {
         id: spaceMenu
-        MenuItem { text: qsTr("Route external links…"); onTriggered: routeEditor.open() }
-        MenuItem { text: qsTr("Clear Today…"); onTriggered: batch.start(-1, false) }
-        MenuItem { text: qsTr("Reset pinned tabs…"); onTriggered: batch.start(-1, true) }
-        MenuItem { text: qsTr("Space settings and profiles…"); onTriggered: options.open() }
-        MenuItem { text: qsTr("Change space icon…"); onTriggered: iconDialog.open() }
-        MenuItem { text: qsTr("Collapse all folders"); onTriggered: win.foldAll(true) }
-        MenuItem { text: qsTr("Expand all folders"); onTriggered: win.foldAll(false) }
-        MenuSeparator {}
-        MenuItem { text: qsTr("New space…"); onTriggered: naming.start(null) }
-        MenuItem { text: qsTr("Rename space…"); onTriggered: naming.start(null, win.space) }
-        MenuItem {
+        ActionRow { text: qsTr("Route external links…"); onTriggered: routeEditor.open() }
+        ActionRow { text: qsTr("Clear Today…"); onTriggered: batch.start(-1, false) }
+        ActionRow { text: qsTr("Reset pinned tabs…"); onTriggered: batch.start(-1, true) }
+        ActionRow { text: qsTr("Space settings and profiles…"); onTriggered: options.open() }
+        ActionRow { text: qsTr("Change space icon…"); onTriggered: iconDialog.open() }
+        ActionRow { text: qsTr("Collapse all folders"); onTriggered: win.foldAll(true) }
+        ActionRow { text: qsTr("Expand all folders"); onTriggered: win.foldAll(false) }
+        ActionDivider {}
+        ActionRow { text: qsTr("New space…"); onTriggered: naming.start(null) }
+        ActionRow { text: qsTr("Rename space…"); onTriggered: naming.start(null, win.space) }
+        ActionRow {
             text: qsTr("Merge space…")
             enabled: win.spaces.length > 1
             onTriggered: mergeDialog.open()
         }
-        MenuItem {
+        ActionRow {
             text: qsTr("Delete space…")
             enabled: win.spaces.length > 1
             onTriggered: deleteSpace.open()
@@ -1221,7 +1350,7 @@ ApplicationWindow {
     background: Rectangle {
         gradient: Gradient {
             GradientStop { position: 0; color: win.desktopColors ? theme.background : win.tint[1] }
-            GradientStop { position: 1; color: win.desktopColors ? Qt.tint(theme.background, Qt.alpha(theme.accent, 0.09)) : win.tint[2] }
+            GradientStop { position: 1; color: win.desktopColors ? Qt.tint(theme.background, Qt.alpha(theme.cyberpunk ? theme.colors.magenta : theme.accent, 0.09)) : win.tint[2] }
         }
     }
     RowLayout {
@@ -1306,11 +1435,15 @@ ApplicationWindow {
                                 required property int index
                                 required property var modelData
                                 readonly property var frame: session.favoriteFrame(win.favorites.length, grid.width, index)
-                                x: frame.x; y: frame.y; width: frame.width; height: frame.height
+                                x: Math.round(frame.x); y: Math.round(frame.y)
+                                width: Math.round(frame.x + frame.width) - x
+                                height: Math.round(frame.height)
+                                antialiasing: true
+                                border.color: Qt.alpha(win.ink, tileHover.hovered ? 0.17 : 0.055)
                                 radius: win.metric.corner
                                 color: modelData.id === win.selectedId ? (win.desktopColors ? Qt.alpha(win.ink, 0.2) : "#baffffff")
                                      : Qt.alpha(win.ink, tileHover.hovered ? 0.13 : 0.055)
-                                SiteMark { tab: tile.modelData; anchors.centerIn: parent; width: 21; height: 21 }
+                                SiteMark { tab: tile.modelData; anchors.centerIn: parent; width: 24; height: 24 }
                                 HoverHandler { id: tileHover }
                                 ToolTip.visible: tileHover.hovered
                                 ToolTip.text: win.caption(modelData)
@@ -1334,7 +1467,9 @@ ApplicationWindow {
                             text: win.spaces[win.space] || ""
                             textFormat: Text.PlainText
                             color: win.ink
-                            opacity: 0.68
+                            opacity: 0.86
+                            font.family: win.font.family
+                            renderType: Text.NativeRendering
                             font.pixelSize: 14
                             font.weight: Font.DemiBold
                             elide: Text.ElideRight
@@ -1342,7 +1477,8 @@ ApplicationWindow {
                             TapHandler { onTapped: spaceMenu.popup() }
                         }
                         ToolButton {
-                            text: "•••"
+                            text: "⋯"
+                            padding: 0
                             implicitWidth: 30
                             palette.buttonText: win.ink
                             Accessible.name: qsTr("Space actions")
@@ -1360,8 +1496,18 @@ ApplicationWindow {
                     height: modelData.divider ? 19 : win.metric.height
                     radius: win.metric.corner
                     color: modelData.divider ? "transparent" : tab?.id === win.selectedId
-                        ? (win.desktopColors ? Qt.alpha(win.ink, 0.18) : "#bcffffff")
+                        ? (theme.cyberpunk ? theme.colors.selection : win.desktopColors ? Qt.alpha(win.ink, 0.18) : "#bcffffff")
                         : rowHover.hovered ? Qt.alpha(win.ink, 0.07) : "transparent"
+                    antialiasing: true
+                    Rectangle {
+                        visible: theme.cyberpunk && row.tab?.id === win.selectedId
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 3
+                        height: Math.round(parent.height * 0.5)
+                        radius: 1.5
+                        color: theme.accent
+                    }
                     HoverHandler { id: rowHover }
                     ToolTip.visible: rowHover.hovered && !!tab && tab.url !== "about:blank"
                     ToolTip.delay: 750
@@ -1415,8 +1561,10 @@ ApplicationWindow {
                         }
                         Text {
                             Layout.fillWidth: true
+                            font.family: win.font.family
+                            renderType: Text.NativeRendering
                             font.pixelSize: win.metric.text
-                            font.weight: row.modelData.folder ? Font.DemiBold : Font.Normal
+                            font.weight: row.modelData.folder ? Font.DemiBold : row.tab?.id === win.selectedId ? Font.Medium : Font.Normal
                             text: { row.rowRevision; return row.tab ? (row.tab.sleep ? "☾  " : "") + (row.tab.muted ? "🔇  " : "") + win.caption(row.tab) : row.modelData.folder || "" }
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
@@ -1425,6 +1573,7 @@ ApplicationWindow {
                         ToolButton {
                             visible: rowHover.hovered && !!row.tab
                             text: "⋯"
+                            padding: 0
                             implicitWidth: 22
                             palette.buttonText: win.ink
                             Accessible.name: qsTr("Tab actions")
@@ -1447,15 +1596,23 @@ ApplicationWindow {
                         color: win.ink
                         opacity: parent.hovered ? 0.9 : 0.55
                         verticalAlignment: Text.AlignVCenter
+                        font.family: win.font.family
+                        renderType: Text.NativeRendering
                         font.pixelSize: win.metric.text
-                        leftPadding: 9
-                        text: qsTr("＋   New Tab")
+                        leftPadding: 35
+                        text: qsTr("New tab")
+                        IconButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            x: 2; glyph: "plus"; ink: win.ink; hint: ""; enabled: false; opacity: 1
+                        }
                     }
                 }
             }
             Text {
-                visible: win.damaged || win.saveFailed || win.recovered
-                text: win.damaged || win.saveFailed ? qsTr("Session could not be saved") : qsTr("Restored previous session")
+                visible: win.damaged || win.saveFailed || win.cleanupPending || win.recovered
+                text: win.damaged ? qsTr("Session unreadable. Saving disabled. Close the browser and run cramarchy doctor.")
+                    : win.saveFailed ? qsTr("Session could not be saved")
+                    : win.cleanupPending ? qsTr("Cleared. Retrying disk cleanup…") : qsTr("Restored previous session")
                 Layout.fillWidth: true
                 color: win.ink
                 wrapMode: Text.Wrap
@@ -1466,13 +1623,13 @@ ApplicationWindow {
                 IconButton {
                     glyph: "library"; hint: qsTr("Library"); ink: win.ink
                     onClicked: toolsMenu.popup(this, 0, -toolsMenu.implicitHeight)
-                    Menu {
+                    SurfaceMenu {
                         id: toolsMenu
-                        MenuItem { text: qsTr("History"); onTriggered: library.showSection(0) }
-                        MenuItem { text: qsTr("Archive"); onTriggered: library.showSection(1) }
-                        MenuItem { text: qsTr("Downloads"); onTriggered: downloads.open() }
-                        MenuItem { text: qsTr("Settings"); onTriggered: preferences.open() }
-                        MenuItem { text: qsTr("New private window"); onTriggered: session.openPrivateWindow() }
+                        ActionRow { text: qsTr("History"); onTriggered: library.showSection(0) }
+                        ActionRow { text: qsTr("Archive"); onTriggered: library.showSection(1) }
+                        ActionRow { text: qsTr("Downloads"); onTriggered: downloads.open() }
+                        ActionRow { text: qsTr("Settings"); onTriggered: preferences.open() }
+                        ActionRow { text: qsTr("New private window"); onTriggered: session.openPrivateWindow() }
                     }
                 }
                 Item {
@@ -1495,6 +1652,9 @@ ApplicationWindow {
                             ToolTip.text: modelData
                             Accessible.name: modelData
                             objectName: "spaceButton" + index
+                            // Keep keyboard navigation without committing the
+                            // address editor's focus loss on a drag press.
+                            focusPolicy: Qt.TabFocus
                             onClicked: win.switchSpace(index)
                             DragHandler {
                                 id: reorder
@@ -1524,11 +1684,11 @@ ApplicationWindow {
                 IconButton {
                     glyph: "plus"; hint: qsTr("New tab, space or window"); ink: win.ink
                     onClicked: createMenu.popup(this, width - createMenu.implicitWidth, -createMenu.implicitHeight)
-                    Menu {
+                    SurfaceMenu {
                         id: createMenu
-                        MenuItem { text: qsTr("New Tab"); onTriggered: win.openCommand() }
-                        MenuItem { text: qsTr("New Space…"); onTriggered: naming.start(null) }
-                        MenuItem { text: qsTr("New Private Window"); onTriggered: session.openPrivateWindow() }
+                        ActionRow { text: qsTr("New Tab"); onTriggered: win.openCommand() }
+                        ActionRow { text: qsTr("New Space…"); onTriggered: naming.start(null) }
+                        ActionRow { text: qsTr("New Private Window"); onTriggered: session.openPrivateWindow() }
                     }
                 }
             }
@@ -1667,9 +1827,10 @@ ApplicationWindow {
         if (session.copyMarkdown(activePane.view.url, activePane.view.title)) copied.open()
     }
     function copyQuote() {
-        const url = activePane.view.url
-        activePane.view.runJavaScript("String(window.getSelection())", 1, selection => {
-            if (selection && session.copyQuote(url, selection)) copied.open()
+        const pane = activePane
+        const url = pane.view.url
+        pane.readSelection(selection => {
+            if (activePane === pane && selection && session.copyQuote(url, selection)) copied.open()
         })
     }
     function pasteAndGo() {
@@ -1723,18 +1884,19 @@ ApplicationWindow {
                 [qsTr("Expand All Folders"), () => foldAll(false)]
             ]
             for (const [title, run] of commands)
-                if (match(title)) found.push({title, run, kind:qsTr("Command")})
+                if (match(title)) found.push({glyph:"controls", title, run, kind:qsTr("Command")})
             spaces.forEach((title, i) => {
-                if (match(title)) found.push({title, kind:qsTr("Space"), run:() => switchSpace(i)})
+                if (match(title)) found.push({glyph:"folder", title, kind:qsTr("Space"), run:() => switchSpace(i)})
             })
         }
-        const open = new Set()
+        // Only history suggestions need to suppress already-open URLs.
+        const open = q && history.length ? new Set() : null
         for (const t of tabs) {
-            open.add(t.url)
+            if (open) open.add(t.url)
             if (match(caption(t)) || match(t.url) || (t.folder && match(t.folder)))
-                found.push({title:caption(t), kind:spaces[t.space], run:() => selectTab(t.id)})
+                found.push({tab:t, title:caption(t), kind:spaces[t.space], run:() => selectTab(t.id)})
         }
-        if (q) for (const h of history)
+        if (open) for (const h of history)
             if ((h.account || 0) === profileId && !open.has(h.url) && (match(h.title) || match(h.url)))
                 found.push({title:h.title || h.url, kind:qsTr("History"), run:() => newTab(h.url)})
         return found
@@ -1743,14 +1905,23 @@ ApplicationWindow {
         id: command
         onOpened: query.forceActiveFocus()
         anchors.centerIn: parent
-        width: Math.min(540, win.width - 60)
+        width: Math.min(560, win.width - 60)
         modal: true
         focus: true
-        padding: 14
+        padding: 10
         background: Rectangle {
-            color: win.desktopColors ? theme.background : "#fafafe"
-            border.color: Qt.alpha(win.ink, 0.12)
-            radius: 18
+            color: win.desktopColors ? Qt.tint(theme.background, Qt.alpha(win.ink, 0.055)) : "#fafafe"
+            border.color: Qt.alpha(win.ink, 0.18)
+            radius: 17
+            antialiasing: true
+            RectangularShadow {
+                z: -1
+                anchors.fill: parent
+                radius: parent.radius
+                blur: 36
+                offset: Qt.vector2d(0, 10)
+                color: "#66000000"
+            }
         }
         ColumnLayout {
             width: command.availableWidth
@@ -1770,11 +1941,25 @@ ApplicationWindow {
                         event.accepted = true
                     }
                 }
-                font.pixelSize: 18
+                font.family: win.font.family
+                renderType: TextInput.NativeRendering
+                font.pixelSize: 17
                 color: win.ink
                 placeholderTextColor: Qt.alpha(win.ink, 0.56)
-                implicitHeight: 44
-                background: Rectangle { radius: 9; color: Qt.alpha(win.ink, 0.05) }
+                implicitHeight: 48
+                leftPadding: 44
+                rightPadding: 12
+                background: Rectangle {
+                    radius: 10
+                    color: Qt.alpha(win.ink, 0.055)
+                    border.color: query.activeFocus ? Qt.alpha(theme.cyberpunk ? theme.accent : win.ink, 0.45) : "transparent"
+                    IconButton {
+                        x: 7
+                        anchors.verticalCenter: parent.verticalCenter
+                        glyph: "search"; hint: ""; enabled: false; opacity: 0.85
+                        ink: theme.cyberpunk ? theme.accent : win.ink
+                    }
+                }
                 objectName: "query"
                 Layout.fillWidth: true
                 placeholderText: qsTr("Search or enter an address")
@@ -1800,23 +1985,46 @@ ApplicationWindow {
             ListView {
                 id: results
                 Layout.fillWidth: true
-                implicitHeight: Math.min(280, contentHeight)
+                readonly property int rowHeight: 38
+                implicitHeight: Math.min(rowHeight * Math.max(1, Math.min(7, Math.floor((win.height - 146) / rowHeight))), contentHeight)
+                ScrollIndicator.vertical: ScrollIndicator {}
                 clip: true
                 model: command.visible && !query.scope ? win.suggestions(query.text) : []
                 delegate: ItemDelegate {
                     required property var modelData
                     width: results.width
+                    implicitHeight: results.rowHeight
+                    horizontalPadding: 12
                     background: Rectangle {
-                        color: Qt.alpha(win.ink, parent.hovered || (parent.ListView.isCurrentItem && results.activeFocus) ? 0.09 : 0)
+                        color: parent.ListView.isCurrentItem && results.activeFocus
+                            ? Qt.alpha(theme.cyberpunk ? theme.accent : win.ink, 0.15)
+                            : Qt.alpha(win.ink, parent.hovered ? 0.08 : 0)
                         radius: 8
                     }
                     contentItem: RowLayout {
+                        spacing: 11
+                        Loader {
+                            Layout.preferredWidth: 18
+                            Layout.preferredHeight: 18
+                            property var result: modelData
+                            sourceComponent: result.tab ? resultSite : resultAction
+                            Component { id: resultSite; SiteMark { tab: parent.result.tab } }
+                            Component {
+                                id: resultAction
+                                IconButton {
+                                    glyph: parent.result.glyph || "globe"
+                                    ink: win.ink; hint: ""; padding: 0; enabled: false; opacity: 0.7
+                                }
+                            }
+                        }
                         Text {
                             Layout.fillWidth: true
                             text: modelData.title
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
                             color: win.ink
+                            font.family: win.font.family
+                            renderType: Text.NativeRendering
                             font.pixelSize: 14
                         }
                         Text {
@@ -1825,7 +2033,11 @@ ApplicationWindow {
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
                             color: win.ink
-                            opacity: 0.55
+                            font.family: win.font.family
+                            renderType: Text.NativeRendering
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                            opacity: 0.74
                         }
                     }
                     onClicked: {

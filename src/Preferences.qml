@@ -8,11 +8,93 @@ Dialog {
     required property var browser
     anchors.centerIn: parent
     width: Math.min(560, parent.width - 36)
-    height: Math.min(510, parent.height - 36)
+    height: Math.min(450, parent.height - 36)
     title: qsTr("Cramarchy settings")
+    background: Rectangle {
+        radius: 16
+        antialiasing: true
+        color: Qt.tint(theme.background, Qt.alpha(theme.foreground, 0.045))
+        border.color: Qt.alpha(theme.foreground, 0.16)
+    }
     modal: true
     focus: true
-    standardButtons: Dialog.Close
+    padding: 20
+    topPadding: 6
+    font.family: browser.font.family
+    font.pixelSize: 14
+    header: RowLayout {
+        Label {
+            Layout.fillWidth: true
+            padding: 20
+            bottomPadding: 12
+            text: settings.title
+            font.pixelSize: 20
+            font.weight: Font.DemiBold
+        }
+        IconButton {
+            Layout.rightMargin: 14
+            glyph: "close"; ink: theme.foreground; hint: qsTr("Close settings")
+            onClicked: settings.reject()
+        }
+    }
+    component SectionTab: TabButton {
+        id: tab
+        implicitHeight: 36
+        contentItem: Text {
+            text: tab.text
+            font: tab.font
+            color: theme.foreground
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            opacity: tab.checked || tab.hovered ? 1 : 0.75
+        }
+        background: Rectangle {
+            radius: 8
+            color: tab.checked ? Qt.alpha(theme.accent, 0.16) : Qt.alpha(theme.foreground, tab.hovered ? 0.08 : 0)
+            border.color: tab.visualFocus ? theme.accent : "transparent"
+        }
+    }
+    component PreferenceCheck: CheckBox {
+        id: check
+        spacing: 9
+        leftPadding: 0
+        implicitHeight: 30
+        indicator: Rectangle {
+            implicitWidth: 18
+            implicitHeight: 18
+            x: check.mirrored ? check.width - width : 0
+            anchors.verticalCenter: parent.verticalCenter
+            radius: 5
+            color: check.checked ? theme.accent : Qt.alpha(theme.foreground, 0.05)
+            border.color: check.checked || check.visualFocus ? theme.accent : Qt.alpha(theme.foreground, 0.48)
+            Text {
+                anchors.centerIn: parent
+                text: "✓"
+                visible: check.checked
+                font.bold: true
+                color: theme.accentForeground
+            }
+        }
+    }
+    component Choice: ComboBox {
+        id: choice
+        Layout.preferredWidth: 190
+        implicitHeight: 34
+        leftPadding: 12
+        rightPadding: 28
+        background: Rectangle {
+            radius: 8
+            color: Qt.alpha(theme.foreground, choice.hovered ? 0.1 : 0.055)
+            border.color: choice.activeFocus ? theme.accent : Qt.alpha(theme.foreground, 0.16)
+        }
+        indicator: Text {
+            anchors.right: parent.right
+            anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            text: "⌄"
+            color: theme.foreground
+        }
+    }
     property string message: ""
     property var candidates: []
     property var extensions: []
@@ -113,19 +195,24 @@ Dialog {
     contentItem: ColumnLayout {
         TabBar {
             id: sections
+            padding: 3
+            spacing: 3
+            background: Rectangle { radius: 10; color: Qt.alpha(theme.foreground, 0.055) }
+            Layout.bottomMargin: 12
             Layout.fillWidth: true
-            TabButton { text: qsTr("Browsing") }
-            TabButton { text: qsTr("Sidebar") }
-            TabButton { text: qsTr("Extensions") }
+            SectionTab { text: qsTr("Browsing") }
+            SectionTab { text: qsTr("Sidebar") }
+            SectionTab { text: qsTr("Extensions") }
         }
         StackLayout {
             currentIndex: sections.currentIndex
             Layout.fillWidth: true
             Layout.fillHeight: true
             ColumnLayout {
+                spacing: settings.height < 400 ? 5 : 12
                 RowLayout {
                     Label { text: qsTr("Search engine"); Layout.fillWidth: true }
-                    ComboBox {
+                    Choice {
                         model: ["DuckDuckGo", "Google", "Brave"]
                         currentIndex: settings.browser.searchEngine
                         onActivated: index => {
@@ -136,7 +223,7 @@ Dialog {
                 }
                 RowLayout {
                     Label { text: qsTr("Archive inactive tabs at startup"); Layout.fillWidth: true }
-                    ComboBox {
+                    Choice {
                         property var hours: [12, 24, 168, 0]
                         model: [qsTr("12 hours"), qsTr("1 day"), qsTr("7 days"), qsTr("Never")]
                         currentIndex: hours.indexOf(settings.browser.archiveHours)
@@ -146,7 +233,7 @@ Dialog {
                         }
                     }
                 }
-                CheckBox {
+                PreferenceCheck {
                     text: qsTr("Reset pins to their saved pages on startup")
                     checked: settings.browser.resetPins
                     onToggled: {
@@ -154,7 +241,7 @@ Dialog {
                         settings.browser.save()
                     }
                 }
-                CheckBox {
+                PreferenceCheck {
                     text: qsTr("Place sidebar on the right")
                     checked: settings.browser.sidebarRight
                     onToggled: {
@@ -162,12 +249,18 @@ Dialog {
                         settings.browser.save()
                     }
                 }
-                CheckBox {
-                    text: qsTr("Use Omarchy colors for the sidebar and toolbar")
-                    checked: settings.browser.desktopColors
-                    onToggled: {
-                        settings.browser.desktopColors = checked
-                        settings.browser.save()
+                RowLayout {
+                    Label { text: qsTr("Skin"); Layout.fillWidth: true }
+                    Choice {
+                        objectName: "skinPicker"
+                        Accessible.name: qsTr("Skin")
+                        readonly property var skins: ["cyberpunk", "omarchy", "spaces"]
+                        model: [qsTr("Cyberpunk"), qsTr("Follow Omarchy"), qsTr("Space gradients")]
+                        currentIndex: skins.indexOf(settings.browser.skin)
+                        onActivated: index => {
+                            settings.browser.skin = skins[index]
+                            settings.browser.save()
+                        }
                     }
                 }
                 Item { Layout.fillHeight: true }
@@ -185,7 +278,7 @@ Dialog {
                     onClicked: transfer.choose("import")
                 }
                 RowLayout {
-                    ComboBox {
+                    Choice {
                         id: format
                         model: ["Cramarchy JSON", "Bookmarks HTML", "Arc Markdown"]
                     }

@@ -11,7 +11,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-exe, version = sys.argv[1:]
+exe, version, *legacy_binaries = sys.argv[1:]
 hits = set()
 
 
@@ -41,8 +41,8 @@ def run(env, *args, expected=0):
 
 
 @contextlib.contextmanager
-def window(env, *args):
-    proc = subprocess.Popen([exe, *args], env=env, stderr=subprocess.DEVNULL)
+def window(env, *args, binary=exe):
+    proc = subprocess.Popen([binary, *args], env=env, stderr=subprocess.DEVNULL)
     try:
         yield proc
     finally:
@@ -109,6 +109,28 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0),
     run(offline, 'storage', 'migrate')
     db = state.parent/'browser.db'
 
+    # Recreate a development schema 2 save. The first live edit must
+    # upgrade all old items, including tabs untouched by that edit.
+    with contextlib.closing(sqlite3.connect(db)) as con, con:
+        assert not con.execute('SELECT id FROM archived_tabs').fetchall()
+        con.execute('DROP TABLE archived_tabs')
+        con.execute('INSERT INTO sections VALUES(2,?)',(b'[]',))
+        visits = [json.loads(r[0]) for r in con.execute('SELECT data FROM history_entries ORDER BY position')]
+        con.execute('INSERT INTO sections VALUES(3,?)',(json.dumps(visits).encode(),))
+        con.execute('DROP TABLE history_entries')
+        con.execute('DROP TABLE privacy_cleanup')
+        con.execute('DROP TABLE history_profiles')
+        con.execute('DROP TABLE item_spaces')
+        con.execute('PRAGMA user_version=2')
+        metadata = json.loads(con.execute('SELECT data FROM sections WHERE kind=0').fetchone()[0])
+        del metadata['tabOwnershipVersion']
+        del metadata['historyOwnershipVersion']
+        con.execute('UPDATE sections SET data=? WHERE kind=0', (json.dumps(metadata).encode(),))
+        for ident, raw in con.execute('SELECT id,data FROM tabs').fetchall():
+            tab = json.loads(raw)
+            del tab['spaceKey']
+            con.execute('UPDATE tabs SET data=? WHERE id=?', (json.dumps(tab).encode(), ident))
+
     def saved_in_database():
         with contextlib.closing(sqlite3.connect(db)) as con:
             return any(json.loads(row[0])['url'] == base+'/sqlite'
@@ -116,6 +138,10 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0),
 
     with window(env, base+'/sqlite'):
         wait(saved_in_database)
+        with contextlib.closing(sqlite3.connect(db)) as con:
+            assert con.execute('PRAGMA user_version').fetchone() == (6,)
+            assert not con.execute('PRAGMA foreign_key_check').fetchall()
+            assert not con.execute('SELECT id FROM tabs EXCEPT SELECT id FROM item_spaces WHERE archived=0').fetchall()
         run(offline, 'storage', 'rollback', expected=1)
         with window(env, '--private', base+'/hidden'):
             wait(lambda: '/hidden' in hits)
@@ -140,6 +166,21 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0),
         wait(lambda: '/newer' in hits)
         time.sleep(.6)
         assert json.loads(state.read_text()) == future and backup.read_bytes() == previous
+    ambiguous = json.loads(previous)
+    ambiguous['profileKeys'] = ['']
+    state.write_text(json.dumps(ambiguous))
+    with window(env, base+'/ambiguous'):
+        wait(lambda: '/ambiguous' in hits)
+        time.sleep(.6)
+        assert json.loads(state.read_text()) == ambiguous and backup.read_bytes() == previous
+    conflicting = json.loads(previous)
+    assert conflicting['tabOwnershipVersion'] == 1
+    conflicting['tabs'][0]['spaceKey'] = 'missing-owner'
+    state.write_text(json.dumps(conflicting))
+    with window(env, base+'/wrong-owner'):
+        wait(lambda: '/wrong-owner' in hits)
+        time.sleep(.6)
+        assert json.loads(state.read_text()) == conflicting and backup.read_bytes() == previous
     state.write_text('{damaged')
     backup.write_text('{also damaged')
     with window(env, base+'/damaged'):
@@ -147,4 +188,40 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0),
         time.sleep(.6)
         assert state.read_text() == '{damaged' and backup.read_text() == '{also damaged'
     print('PASS no bus, exclusive writer, legacy, both roots, backup and read-only recovery')
+
+    # Only the optional staged rehearsal supplies a separately built old binary.
+    if legacy_binaries:
+        old, = legacy_binaries
+        with tempfile.TemporaryDirectory() as upgrade:
+            isolated = dict(env, HOME=upgrade, XDG_DATA_HOME=upgrade,
+                            XDG_CACHE_HOME=upgrade+'/cache', XDG_CONFIG_HOME=upgrade+'/config',
+                            DBUS_SESSION_BUS_ADDRESS='unix:path=/nonexistent')
+            assert subprocess.check_output([old, '--version'], env=isolated, text=True,
+                                           timeout=10).strip() == 'Cramarchy 1.3.2'
+            folder = Path(upgrade)/'cramarchy'
+            primary = folder/'sidebar.json'
+            marker = folder/'storage.sqlite'
+            database = folder/'browser.db'
+            with window(isolated, base+'/original', binary=old):
+                wait(lambda: '/original' in hits and contains(primary, '/original'))
+            original = primary.read_bytes()
+            run(isolated, 'storage', 'migrate')
+            assert marker.is_file() and database.is_file() and primary.read_bytes() == original
+
+            def committed():
+                with contextlib.closing(sqlite3.connect(database)) as con:
+                    urls = {json.loads(row[0])['url'] for row in con.execute('SELECT data FROM tabs')}
+                    return {base+'/original', base+'/upgraded'} <= urls
+
+            with window(isolated, base+'/upgraded'):
+                wait(lambda: '/upgraded' in hits and committed())
+            run(isolated, 'storage', 'rollback')
+            assert not marker.exists() and not database.exists()
+            assert contains(primary, '/original', '/upgraded')
+            with window(isolated, base+'/downgraded', binary=old):
+                wait(lambda: '/downgraded' in hits and contains(primary, '/original', '/upgraded', '/downgraded'))
+            with window(isolated, base+'/reopened'):
+                wait(lambda: '/reopened' in hits and contains(primary, '/original', '/upgraded', '/downgraded', '/reopened'))
+            assert not marker.exists() and not database.exists()
+            print('PASS 1.3.2 upgrade, SQLite edits, reverse export, 1.3.2 edits and JSON reopen')
     site.shutdown()

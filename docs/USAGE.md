@@ -8,7 +8,9 @@
 
 [CraCore portability audit and test instructions](../core/README.md)
 
-The sidebar organizes tabs by space. Existing spaces keep the original left profile. Use **Space settings and profiles** to create or assign another profile, pick a search engine and choose a gradient. Spaces assigned to one profile share site data. Split view uses an independent right profile. Profiles persist between launches. The default layout follows [Cra’s Mac reference](https://github.com/VictorKildahl/cra/blob/1f1e0beaf24f61591144e8392c03c66371cb9e95/docs/screenshots/cra.jpg). Choose **Settings → Browsing → Use Omarchy colors** to follow desktop colors.
+The sidebar organizes tabs by space. Existing spaces keep the original left profile. Use **Space settings and profiles** to create or assign another profile, pick a search engine and choose a gradient. Spaces assigned to one profile share site data. Split view uses an independent right profile. Profiles persist between launches. The default layout follows [Cra’s Mac reference](https://github.com/VictorKildahl/cra/blob/1f1e0beaf24f61591144e8392c03c66371cb9e95/docs/screenshots/cra.jpg). Use **Settings → Browsing → Skin** to switch between **Cyberpunk** (default), **Follow Omarchy** and **Space gradients**. Existing desktop followers keep their preference. Regular windows save the selected skin. Chrome theme packages are unsupported.
+
+Open the sliders button above the sidebar for the browser menu. **Copy and export** groups links, quotes, screenshots, saved pages and PDFs. **Browser tools** contains search shortcuts, link routing, download location, task manager and developer tools. Use the arrow keys to navigate and Escape to dismiss. Cyberpunk uses Inter when available and falls back to the system font.
 
 From the repository root, with CMake, SQLite 3.38+ with JSON support, libxml2, a C++ compiler, Swift 6.1.2 for Linux with its static standard library and LLD, llvm-objcopy on ARM64, Qt 6 D-Bus, Declarative and Qt WebEngine 6.10 or newer installed:
 
@@ -61,7 +63,9 @@ Switch spaces in the bottom dock. Drag icons to reorder spaces. Deleting a space
 
 Cramarchy restores the selected tab, spaces, folders, and current and pinned addresses from `sidebar.json` in the application data directory. Background pages load when selected. By default, Today tabs inactive for 12 hours move into the archive at startup. Settings also offers one day, seven days and Never. The archive holds up to 10,000 entries. Page drafts and navigation history live only in the running views.
 
-History stores up to 500 records and filters them by the active sidebar profile. The right pane uses its own profile and stays out of that list. Clear history removes the list and the session backup. Open tabs, archived tabs, cookies and site storage are separate. On startup Cramarchy validates the sidebar and tries the previous session in `sidebar.json.bak` if recovery is needed.
+History stores up to 500 records and filters them by the active sidebar profile. The right pane uses its own profile and stays out of that list. **Clear history** removes visits for the active profile only. **Clear archive** removes archived items across all spaces. Both discard stale session backups. Open tabs, cookies and site storage are separate. If SQLite reports pending disk cleanup, the deletion has been saved. Close other database readers and Cramarchy will retry automatically, including after restart.
+
+On startup Cramarchy validates the sidebar and can recover malformed JSON from `sidebar.json.bak`. It blocks fallback when profile ownership is ambiguous or the schema is unsupported. See [storage and recovery](STORAGE.md) before downgrading.
 
 Launch `cramarchy --private` for a separate process with two off-the-record profiles. Private tabs and archives last until that window closes. Files you explicitly download stay on disk.
 
@@ -70,6 +74,21 @@ Right-click a tab to rename, duplicate, mute or unmute it. Unloading a backgroun
 ## Navigation and performance
 
 In Ctrl+T, type **github** and press Tab to search GitHub. Press Backspace in the empty field to leave that search. Choose **Site search shortcuts** to add keywords and opt in to ChatGPT search. The sliders menu also has **Links from other apps**. Exact host matches take precedence over the Little Window default. Right-click a tab to open Peek. Promoting Peek keeps its live page.
+
+### System memory diagnostics
+
+Run `cramarchy memory status --json` without a display or running browser. This read-only snapshot covers the whole Linux system. It omits process names, tabs, URLs and profiles. It does not change suspension behavior.
+
+| Field | Interpretation |
+| --- | --- |
+| `availableMiB`, `totalMiB`, `swapFreeMiB` | Current system memory estimates in MiB. The existing missing-value sentinel is −1. |
+| `memoryPressure.some` | Time during which at least one task stalled on memory. |
+| `memoryPressure.full` | Time during which all non-idle tasks stalled on memory simultaneously. |
+| `swapActivity.pagesInTotal`, `swapActivity.pagesOutTotal` | Cumulative pages swapped in and out since boot. These totals do not measure disk bytes or current swap use. |
+
+Each pressure row includes Linux PSI averages `avg10Percent`, `avg60Percent` and `avg300Percent` over 10, 60 and 300 seconds, plus cumulative stall time in microseconds as `totalUs`. Full stalls are included in some stalls. Do not add them together. Missing or malformed optional measurements are JSON `null`. Zero is a measured value. The command can succeed without PSI or swap counters if available memory is readable.
+
+For pages per second, subtract two readings of the same swap counter and divide by elapsed seconds measured with a monotonic clock. Use one machine and boot. Skip missing values, decreases and nonpositive intervals. For example, a rise from 100 to 140 pages over 10 seconds means 4 pages per second. A single sample cannot establish a rate.
 
 ### Adaptive memory saver
 

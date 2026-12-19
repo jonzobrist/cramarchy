@@ -13,6 +13,7 @@
 // dark, and Hyprland's window rounding as radius.
 class Theme : public QObject {
     Q_OBJECT
+    Q_PROPERTY(bool cyberpunk READ cyberpunk WRITE setCyberpunk NOTIFY cyberpunkChanged)
     Q_PROPERTY(QColor accent READ accent NOTIFY changed)
     Q_PROPERTY(QColor accentForeground READ accentForeground NOTIFY changed)
     Q_PROPERTY(QColor background READ background NOTIFY changed)
@@ -32,6 +33,8 @@ public:
     QColor background() const { return color("background"); }
     QColor foreground() const { return color("foreground"); }
     QVariantMap colors() const;
+    bool cyberpunk() const { return m_cyberpunk; }
+    void setCyberpunk(bool enabled);
     bool light() const { return m_light; }
     int radius() const { return m_radius; }
 
@@ -43,6 +46,7 @@ public:
 
 signals:
     void changed();
+    void cyberpunkChanged();
 
 private:
     QColor color(const QString &key) const;
@@ -51,6 +55,7 @@ private:
 
     QString m_directory;
     QHash<QString, QColor> m_colors;
+    bool m_cyberpunk = false;
     bool m_light = false;
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;

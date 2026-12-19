@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Compile the production storage and command code in an isolated build tree.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+cmake -S . -B "$dir" -DCRAMARCHY_STORAGE_TESTS_ONLY=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build "$dir" --parallel "${JOBS:-2}"
+ctest --test-dir "$dir" --output-on-failure
