@@ -10,6 +10,8 @@ Review the diff, run the relevant checks, commit the intended files and push the
 
 Run `bin/test-storage` for a fast offline check on Linux with CMake, C++17, Qt Core 6.4+, SQLite and Python 3. It builds a temporary test driver and runs the memory parser tests and migration and recovery matrix without Swift, WebEngine or a display.
 
+Run `bin/test-power` on an x86_64 Linux test host with rootless Podman for full-volume and virtual power-cut checks. See the [recovery guide](docs/STORAGE.md#full-volume-and-virtual-power-loss-checks) for isolation details.
+
 Run `bin/build`, `core/test-upstream.sh`, `REPEAT=3 bin/test-headless` and `scripts/check-tree.sh`. Inspect the window on light and dark themes and at narrow widths for UI changes. Record which checks actually ran. A successful extension probe can report an unavailable API. For performance changes include the build type, workload, sample count and units. Use [the architecture review](docs/reviews/1.3-architecture.md) as a baseline.
 
 ## Updating Cra

@@ -500,6 +500,48 @@ ApplicationWindow {
         return tabCommands.dispatch("space.remove", {sourceKey:spaceKeys[source],
                                                      spaceKey:spaceKeys[source > 0 ? source-1 : 1]})
     }
+    // A confirmation can outlive the selected space, a profile assignment
+    // or even the original tab. Resolve identities again before committing.
+    function spaceTarget(index) {
+        return {key:spaceKeys[index], account:profileKeys[profileIds[index] || 0], name:spaces[index]}
+    }
+    function resolveTarget(target) {
+        if (!target || !target.key || !target.account) return -1
+        const index = spaceKeys.indexOf(target.key)
+        return index >= 0 && spaceTarget(index).account === target.account ? index : -1
+    }
+    // Keep rendering while an older routine save drains. The command itself
+    // still checkpoints before publishing. Do not retain a stale array snapshot.
+    property var deferredCommands: []
+    function runWhenSaved(action) {
+        if (!session.writePending() && !deferredCommands.length) return action()
+        deferredCommands.push(action)
+        return true
+    }
+    function drainCommands() {
+        const actions = deferredCommands
+        deferredCommands = []
+        if (saveFailed) return
+        for (const action of actions) if (!action() && saveFailed) break
+    }
+    Connections {
+        target: session
+        function onWriteDrained() {
+            if (win.deferredCommands.length && !session.writePending()) win.drainCommands()
+        }
+    }
+    function confirmedMove(item, destination) {
+        const source = spaceTarget(item.space)
+        const target = spaceTarget(destination)
+        const address = item.url
+        const page = pages[item.id]
+        return () => runWhenSaved(() => {
+            const dest = resolveTarget(target)
+            if (dest < 0 || tabById.get(item.id) !== item || pages[item.id] !== page || item.url !== address ||
+                    resolveTarget(source) !== item.space) return false
+            return moveTab(item, dest).ok
+        })
+    }
     function mergeSpace(source, destination) {
         return tabCommands.dispatch("space.merge", {sourceKey:spaceKeys[source], spaceKey:spaceKeys[destination]})
     }
@@ -557,8 +599,17 @@ ApplicationWindow {
     }
     function requestClose(t) {
         if (!t) return
-        if (t.home || !pages[t.id]) closeTab(t)
-        else tabHost.requestClose(t.id)
+        if (t.home) closeTab(t)
+        else if (pages[t.id]) tabHost.requestClose(t.id)
+        else {
+            const source = spaceTarget(t.space)
+            const address = t.url
+            runWhenSaved(() => {
+                if (tabById.get(t.id) !== t || pages[t.id] || t.home || t.url !== address ||
+                        resolveTarget(source) !== t.space) return false
+                return closeTab(t).ok
+            })
+        }
     }
     function closeTab(t) {
         if (!t) return
@@ -763,7 +814,11 @@ ApplicationWindow {
         if (downloads.busy && !confirmExit) {
             event.accepted = false
             exitPrompt.open()
-        } else { closeLittleWindows(); save() }
+        } else {
+            if (deferredCommands.length) drainCommands()
+            closeLittleWindows()
+            save()
+        }
     }
     Timer {
         id: saveTimer
@@ -1205,10 +1260,9 @@ ApplicationWindow {
                     enabled: actions.tabItem?.space !== index
                     onTriggered: {
                         if ((win.profileIds[index] || 0) !== (win.profileIds[actions.tabItem.space] || 0)) {
-                            crossMove.tab = actions.tabItem
-                            crossMove.destination = index
+                            crossMove.commit = win.confirmedMove(actions.tabItem, index)
                             crossMove.open()
-                        } else win.moveTab(actions.tabItem, index)
+                        } else win.confirmedMove(actions.tabItem, index)()
                     }
                 }
                 onObjectAdded: (index, object) => spaceTargets.insertItem(index, object)
@@ -1233,11 +1287,11 @@ ApplicationWindow {
     SpaceOptions { id: options; browser: win }
     Confirmation {
         id: crossMove
-        property var tab
-        property int destination
+        property var commit: null
         title: qsTr("Move to another profile?")
         message: qsTr("The address will reopen with different sign-ins. Unsaved edits will be lost.")
-        onAccepted: win.moveTab(tab, destination)
+        onAccepted: if (commit) commit()
+        onClosed: commit = null
     }
     Dialog {
         id: iconDialog
@@ -1769,6 +1823,13 @@ ApplicationWindow {
 
     Dialog {
         id: mergeDialog
+        property var source: null
+        property var targets: []
+        onAboutToShow: {
+            source = win.spaceTarget(win.space)
+            targets = win.spaces.map((_,i) => win.spaceTarget(i)).filter(t => t.key !== source.key)
+            destinationSpace.currentIndex = targets.length ? 0 : -1
+        }
         title: qsTr("Merge current space")
         anchors.centerIn: parent
         modal: true
@@ -1778,15 +1839,24 @@ ApplicationWindow {
                 Layout.preferredWidth: 320
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
-                text: qsTr("Move all tabs and archive entries from %1 into the selected space, then remove %1. Moving to a different profile reloads these pages and loses unsaved edits.").arg(win.spaces[win.space])
+                text: qsTr("Move all tabs and archive entries from %1 into the selected space, then remove %1. Moving to a different profile reloads these pages and loses unsaved edits.").arg(mergeDialog.source?.name || "")
             }
             ComboBox {
                 id: destinationSpace
                 Layout.fillWidth: true
-                model: win.spaces.filter((name, index) => index !== win.space)
+                model: mergeDialog.targets
+                textRole: "name"
             }
         }
-        onAccepted: win.mergeSpace(win.space, win.spaces.indexOf(destinationSpace.currentText))
+        onAccepted: {
+            const origin = source
+            const destination = targets[destinationSpace.currentIndex]
+            win.runWhenSaved(() => {
+                const from = win.resolveTarget(origin)
+                const to = win.resolveTarget(destination)
+                return from === win.space && to >= 0 && win.mergeSpace(from, to).ok
+            })
+        }
     }
     Dialog {
         id: naming

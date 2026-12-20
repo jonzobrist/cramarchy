@@ -286,6 +286,71 @@ private slots:
         QVERIFY(recovered.session.load().contains("Preserved"));
     }
 
+    void queuedConfirmation()
+    {
+        const auto dir=QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        {
+            BrowserWindow seed;
+            auto w=seed.engine.rootObjects().value(0);
+            QVERIFY(w && evaluate(w,"spaces=['A','B'];save()").toBool());
+        }
+        QVERIFY(Store::migrate(dir,false));
+        {
+            BrowserWindow browser;
+            auto w=browser.engine.rootObjects().value(0);
+            QVERIFY(w);
+            QSignalSpy drained(&browser.session,&Session::writeDrained);
+            // Seed a queue entry so the test is deterministic even if the
+            // worker completes before the second command is submitted.
+            QVERIFY(evaluate(w,R"JS((function(){
+                current.title='Updated'
+                touchTab(current)
+                if (!save(false)) return false
+                deferredCommands=[()=>true]
+                return confirmedMove(current,1)() && current.space===0
+            })())JS").toBool());
+            QTRY_COMPARE(drained.count(),1);
+            QTRY_VERIFY(evaluate(w,"!deferredCommands.length && tabs.some(t=>t.space===1)").toBool());
+            QVERIFY(!w->property("saveFailed").toBool());
+        }
+        QVERIFY(Store::migrate(dir,true));
+        BrowserWindow restored;
+        QVERIFY(evaluate(restored.engine.rootObjects().value(0),"tabs.some(t=>t.space===1)").toBool());
+    }
+
+    void stableConfirmationTargets()
+    {
+        BrowserWindow browser;
+        auto w=browser.engine.rootObjects().value(0);
+        QVERIFY(w);
+        QVERIFY(evaluate(w,R"JS((function(){
+            spaces=['Original','Duplicate','Duplicate']
+            const tab=current
+            const target=spaceKeys[1]
+            const move=confirmedMove(tab,1)
+            if (!reorderSpace(1,2) || !move()) return false
+            return spaceKeys[tabById.get(tab.id).space]===target
+        })())JS").toBool());
+        QVERIFY(evaluate(w,R"JS((function(){
+            const item=current
+            const old=confirmedMove(item,1)
+            tabs=tabs.map(t=>t===item ? Object.assign({},t) : t)
+            if (old()) return false
+            deferredCommands=[()=>true]
+            const action=confirmedMove(current,1)
+            if (!action() || deferredCommands.length!==2) return false
+            if (!assignProfile(1,1,{profiles:profiles.concat(['Work']),
+                                    profileKeys:profileKeys.concat([session.newIdentity()])})) return false
+            drainCommands()
+            if (tabById.get(item.id).space!==0 || deferredCommands.length) return false
+            mergeDialog.open()
+            destinationSpace.currentIndex=1
+            const removed=spaceKeys[0], kept=spaceKeys[2]
+            mergeDialog.accept()
+            return spaces.length===2 && !spaceKeys.includes(removed) && spaceKeys[space]===kept
+        })())JS").toBool());
+    }
+
     void spaceProfiles()
     {
         QTcpServer site;

@@ -126,3 +126,9 @@ One ARM64 Release run with WAL under headless Sway, with the temporary test dire
 Queue time ends at submission. Commit time includes the worker round trip. Relabel measures QML role updates before painting. The test checks that the sidebar model had no structural changes and reads the final state back from disk. These numbers exclude network activity, startup, frame presentation and mass archival. The [historical experiment](reviews/1.3-architecture.md) used a different save path and sample size.
 
 The earlier development baseline showed sub-millisecond commits that did not reproduce in this session. With the same 1,000/10,000 fixture and deletion journaling in this session, synchronous commit p95 was 40.00 ms. Use the current measurements for planning. A synchronous checkpoint can still block a frame.
+
+### Full-volume and virtual power-loss checks
+
+Run `bin/test-power` on x86_64 Linux with rootless Podman. The command downloads Debian build dependencies into a throwaway container. It uses KVM when accessible and can fall back to software emulation. Only the offline driver contains the pause points. Each scenario boots an initramfs with a new 32 MiB ext4 image as its sole block device. The guest has no network device or shared host directory. Never run the guest init script directly.
+
+The full-volume case writes bounded padding inside that image until ext4 reports ENOSPC, checks migration and rollback refusal and retries after freeing the padding. Other cases pause the driver at known boundaries, cut power to that QEMU child, and check the chosen format on two independent boots. A surviving SQLite session must reverse-export its latest edit and reopen as JSON. Interrupted privacy cleanup must retain its obligation and discard the stale backup before export. The simulation covers guest kernel and application loss. Device firmware, physical write caches and actual battery loss remain untested.

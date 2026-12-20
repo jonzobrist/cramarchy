@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Build the offline driver and guest entirely inside a disposable container.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+acceleration=()
+if [[ -r /dev/kvm && -w /dev/kvm ]]; then acceleration+=(--device /dev/kvm); fi
+tar cf - CMakeLists.txt src tests | podman run --rm -i --arch amd64 "${acceleration[@]}" \
+    docker.io/library/debian:trixie-slim sh -ec '
+    mkdir /source
+    tar xf - -C /source
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install -y --no-install-recommends qemu-system-x86 linux-image-cloud-amd64 \
+        busybox-static cpio e2fsprogs cmake g++ make qt6-base-dev libsqlite3-dev sqlite3 python3
+    cmake -S /source -B /tmp/build -DCRAMARCHY_STORAGE_TESTS_ONLY=ON -DCMAKE_BUILD_TYPE=Release
+    cmake --build /tmp/build --target storage-driver -j2
+    python3 /source/tests/power/run.py /tmp/build/storage-driver'

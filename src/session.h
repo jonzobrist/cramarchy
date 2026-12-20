@@ -39,6 +39,7 @@ public:
             if (!writable) return;
             if (!Store::validMarker(directory)) { writable=false; return; }
             database=std::make_unique<Store>(directory);
+            connect(database.get(), &Store::writeDrained, this, &Session::writeDrained, Qt::QueuedConnection);
             connect(database.get(), &Store::writeFailed, this, &Session::writeFailed, Qt::QueuedConnection);
         }
     }
@@ -48,6 +49,7 @@ public:
     bool sqlite() const { return bool(database); }
     Q_INVOKABLE bool writePending() const { return database && database->busy(); }
     Q_SIGNAL void writeFailed();
+    Q_SIGNAL void writeDrained();
     Q_INVOKABLE bool persist(const QString &metadata, const QString &tabs, const QString &archive,
                              const QString &history, const QString &updates, bool wait, bool clear=false,
                              const QString &archiveEdit=QString(), int moveId=0,

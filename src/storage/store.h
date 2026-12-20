@@ -34,6 +34,7 @@ public:
     static bool active(const QString &directory);
 signals:
     void writeFailed();
+    void writeDrained();
 private:
     struct Worker;
     std::atomic<bool> pending{false};

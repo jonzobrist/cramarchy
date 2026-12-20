@@ -2,6 +2,10 @@
 
 ## 1.4.0-dev · in progress
 
+- Recheck space and profile identities when confirming a move or merge. Spaces with identical names can now be distinguished by their position in the list.
+- Defer menu moves, confirmed merges and unloaded tab closes during a routine SQLite write. Keep the final checkpoint before publication.
+- Exercise full-disk recovery and sudden guest power loss in an isolated ext4 virtual machine.
+
 - Reopen sessions edited by 1.3.2 after SQLite rollback. Validate positional ownership before replacing orphaned tab, archive and history keys.
 
 - Coalesce duplicate tab closes, respect before-unload refusal and cancel stale permission and document callbacks. Keep a stopped renderer’s tab available for reload.

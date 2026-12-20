@@ -770,6 +770,7 @@ bool Store::write(Change change,bool wait) {
         const bool ok=worker->save(change);
         pending=false;
         if (!ok) emit writeFailed();
+        emit writeDrained();
     },Qt::QueuedConnection);
     if (!queued) pending=false;
     return queued;

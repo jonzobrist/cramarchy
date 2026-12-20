@@ -39,3 +39,9 @@ The `fakeHostLifecycle` test drives the production host with [a controlled page 
 Run `bin/test-headless --browser asynchronousMove` for the test-only prototype. A routine edit enters the SQLite queue first. The experiment holds a second task behind a gate until the UI has processed an event, then waits off the UI thread for the move transaction. A successful reply updates a simulated view only if the captured view still owns the target. A replaced view requests reconciliation. A source-key mismatch leaves the move unapplied and retains the earlier edit. Reverse export checks what actually committed in all four cases.
 
 Production commands still wait for durable acknowledgement. The prototype uses a simulated view and a joinable task. Before wiring this into the browser, serialize conflicting edits, guard view lifetime and generation, reconcile committed state after replacement, and test shutdown during a pending command. The gate demonstrates event ordering and does not measure frame latency.
+
+### Waiting for routine writes
+
+Menu moves, the merge dialog and close requests for unloaded tabs can wait for a routine SQLite save. The window queues intentions and resumes them on the worker's completion signal. A failed save invalidates the writer and prevents pending actions from publishing. Closing the window drains outstanding requests before the final save. Loaded pages retain their existing close negotiation.
+
+Move confirmations retain the original tab object, address, page and account mapping. A replaced tab or changed profile cancels the operation. The merge dialog snapshots the source and candidate keys so duplicate labels cannot redirect a merge. The final transaction still blocks publication until the worker confirms success. The asynchronous final acknowledgement experiment remains test-only.

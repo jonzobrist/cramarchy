@@ -1,0 +1,77 @@
+#!/bin/busybox sh
+set -eu
+[ "$$" = 1 ]
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t devtmpfs devtmpfs /dev
+insmod /virtio_blk.ko
+mount -o nodelalloc -t ext4 /dev/vda /data
+export XDG_DATA_HOME=/data QT_QPA_PLATFORM=invalid LANG=C.UTF-8
+mkdir -p /data/cramarchy
+cd /data/cramarchy
+run() { /driver "$@" --json; }
+phase=$(sed 's/.*phase=\([^ ]*\).*/\1/' /proc/cmdline)
+case "$phase" in
+    check-*)
+        if ! run doctor >/tmp/report; then
+            [ "$phase" = check-json ]
+            grep -q incomplete_migration /tmp/report
+        fi
+        grep -q "\"storage\":\"${phase#check-}\"" /tmp/report
+        ;;
+    finish|finish-cleanup)
+        if [ "$phase" = finish-cleanup ]; then
+            run doctor | grep -q '"cleanupPending":true'
+        fi
+        run storage rollback
+        [ ! -e storage.sqlite ]
+        if [ "$phase" = finish-cleanup ]; then [ ! -e sidebar.json.bak ]; fi
+        ;;
+    full)
+        cp /seed sidebar.json
+        cp /seed sidebar.json.bak
+        # The only disk attached is a fresh 32 MiB guest image.
+        dd if=/dev/zero of=padding bs=4096 count=8192 2>/tmp/error && exit 1
+        grep -q 'No space left' /tmp/error
+        sync
+        if run storage migrate; then exit 1; fi
+        cmp /seed sidebar.json
+        [ ! -e storage.sqlite ]
+        rm padding
+        run storage migrate
+        dd if=/dev/zero of=padding bs=4096 count=8192 2>/tmp/error && exit 1
+        grep -q 'No space left' /tmp/error
+        sync
+        if run storage rollback; then exit 1; fi
+        [ -f storage.sqlite ]
+        rm padding
+        run storage rollback
+        ;;
+    export-*|marker-removed|cleanup-*)
+        cp /seed sidebar.json
+        run storage migrate
+        echo stale >sidebar.json
+        echo stale >sidebar.json.bak
+        case "$phase" in
+            cleanup-*) sqlite3 browser.db 'INSERT INTO privacy_cleanup VALUES(1)' ;;
+        esac
+        sync
+        echo ARMED
+        CRAMARCHY_TEST_PAUSE="$phase" run storage rollback
+        exit 1
+        ;;
+    *)
+        cp /seed sidebar.json
+        sync
+        echo ARMED
+        CRAMARCHY_TEST_PAUSE="$phase" run storage migrate
+        exit 1
+        ;;
+esac
+if [ ! -e storage.sqlite ]; then
+    grep -q latest-edit sidebar.json
+    if [ -e sidebar.json.bak ]; then grep -q latest-edit sidebar.json.bak; fi
+fi
+sync
+echo VERIFIED
+poweroff -f
