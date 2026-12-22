@@ -767,13 +767,18 @@ bool Store::write(Change change,bool wait) {
     }
     if (pending.exchange(true)) return false;
     const bool queued=QMetaObject::invokeMethod(worker,[this,change=std::move(change)]{
-        const bool ok=worker->save(change);
+        lastWriteOk=worker->save(change);
         pending=false;
-        if (!ok) emit writeFailed();
         emit writeDrained();
     },Qt::QueuedConnection);
     if (!queued) pending=false;
     return queued;
+}
+bool Store::waitForWrite() {
+    // The owner serializes submissions. The worker publishes its result
+    // before clearing pending, or the barrier waits for it to finish.
+    if (busy()) QMetaObject::invokeMethod(worker, []{}, Qt::BlockingQueuedConnection);
+    return lastWriteOk;
 }
 bool Store::active(const QString &dir) {
     const QFileInfo marker(dir+"/storage.sqlite");

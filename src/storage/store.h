@@ -25,6 +25,7 @@ public:
     enum class Inspection { Invalid, UnsupportedSchema, CleanupPending, Healthy };
     static Inspection inspect(const QString &directory);
     bool finishCleanup();
+    bool waitForWrite();
     bool busy() const { return pending.load(); }
     static QByteArray importJson(const QByteArray &bytes);
     static bool blocksFallback(const QByteArray &bytes);
@@ -33,11 +34,11 @@ public:
     static bool validMarker(const QString &directory);
     static bool active(const QString &directory);
 signals:
-    void writeFailed();
     void writeDrained();
 private:
     struct Worker;
     std::atomic<bool> pending{false};
+    bool lastWriteOk=true;
     Worker *worker;
     QThread thread;
 };

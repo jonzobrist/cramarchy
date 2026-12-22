@@ -358,6 +358,7 @@ ApplicationWindow {
     function checkpoint(change, clear = false, archiveEdit = null, move = null) {
         if (privateMode) return true
         if (!ready || damaged) return false
+        session.acknowledgeWrite()
         saveFailed = !writer.checkpoint(change, clear, archiveEdit, move)
         if (!saveFailed) saveTimer.stop()
         return !saveFailed
@@ -386,6 +387,7 @@ ApplicationWindow {
             saveTimer.restart()
             return true
         }
+        if (wait) session.acknowledgeWrite()
         if (saveFailed) writer.invalidate()
         saveFailed = !writer.write(wait)
         if (!saveFailed) saveTimer.stop()
@@ -815,6 +817,7 @@ ApplicationWindow {
             event.accepted = false
             exitPrompt.open()
         } else {
+            session.acknowledgeWrite()
             if (deferredCommands.length) drainCommands()
             closeLittleWindows()
             save()

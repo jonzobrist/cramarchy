@@ -39,15 +39,25 @@ public:
             if (!writable) return;
             if (!Store::validMarker(directory)) { writable=false; return; }
             database=std::make_unique<Store>(directory);
-            connect(database.get(), &Store::writeDrained, this, &Session::writeDrained, Qt::QueuedConnection);
-            connect(database.get(), &Store::writeFailed, this, &Session::writeFailed, Qt::QueuedConnection);
+            connect(database.get(), &Store::writeDrained, this, [this] {
+                acknowledgeWrite();
+                awaitingDrain=false;
+                emit writeDrained();
+            }, Qt::QueuedConnection);
         }
     }
 
     Q_INVOKABLE QString newIdentity() const { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
     Q_PROPERTY(bool sqlite READ sqlite CONSTANT)
     bool sqlite() const { return bool(database); }
-    Q_INVOKABLE bool writePending() const { return database && database->busy(); }
+    // Keep the slot reserved until the UI receives the result. A synchronous
+    // checkpoint or shutdown can require it before the queued signal arrives.
+    Q_INVOKABLE bool writePending() const { return awaitingDrain; }
+    Q_INVOKABLE void acknowledgeWrite() {
+        if (!awaitingDrain || acknowledged) return;
+        acknowledged=true;
+        if (!database->waitForWrite()) emit writeFailed();
+    }
     Q_SIGNAL void writeFailed();
     Q_SIGNAL void writeDrained();
     Q_INVOKABLE bool persist(const QString &metadata, const QString &tabs, const QString &archive,
@@ -55,8 +65,14 @@ public:
                              const QString &archiveEdit=QString(), int moveId=0,
                              const QString &fromSpace=QString()) {
         if (!database || !writable) return false;
-        return database->write({metadata.toUtf8(), tabs.toUtf8(), archive.toUtf8(),
+        if (!wait && awaitingDrain) return false;
+        const bool ok=database->write({metadata.toUtf8(), tabs.toUtf8(), archive.toUtf8(),
                                 history.toUtf8(), updates.toUtf8(),clear,archiveEdit.toUtf8(),moveId,fromSpace.toUtf8()},wait);
+        if (ok && !wait) {
+            awaitingDrain=true;
+            acknowledged=false;
+        }
+        return ok;
     }
     bool usable() const { return ephemeral || writable; }
 
@@ -420,6 +436,7 @@ private:
     const QString path = directory + "/sidebar.json";
     QHash<int, QQuickWebEngineProfile *> profiles;
     QLockFile lock{path + ".lock"};
+    bool awaitingDrain=false, acknowledged=false;
     bool writable = false;
     bool sqliteRequired = false;
     bool fallbackBlocked = false;

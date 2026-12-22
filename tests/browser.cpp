@@ -300,13 +300,10 @@ private slots:
             auto w=browser.engine.rootObjects().value(0);
             QVERIFY(w);
             QSignalSpy drained(&browser.session,&Session::writeDrained);
-            // Seed a queue entry so the test is deterministic even if the
-            // worker completes before the second command is submitted.
             QVERIFY(evaluate(w,R"JS((function(){
                 current.title='Updated'
                 touchTab(current)
                 if (!save(false)) return false
-                deferredCommands=[()=>true]
                 return confirmedMove(current,1)() && current.space===0
             })())JS").toBool());
             QTRY_COMPARE(drained.count(),1);
@@ -316,6 +313,56 @@ private slots:
         QVERIFY(Store::migrate(dir,true));
         BrowserWindow restored;
         QVERIFY(evaluate(restored.engine.rootObjects().value(0),"tabs.some(t=>t.space===1)").toBool());
+    }
+
+    void failedQueuedMove_data()
+    {
+        QTest::addColumn<bool>("shutdown");
+        QTest::newRow("event-loop") << false;
+        QTest::newRow("close-before-delivery") << true;
+    }
+
+    void failedQueuedMove()
+    {
+        QFETCH(bool,shutdown);
+        const auto dir=QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        {
+            BrowserWindow seed;
+            QVERIFY(evaluate(seed.engine.rootObjects().value(0),"spaces=['A','B'];save()").toBool());
+        }
+        QVERIFY(Store::migrate(dir,false));
+        {
+            BrowserWindow browser;
+            auto w=qobject_cast<QQuickWindow *>(browser.engine.rootObjects().value(0));
+            QVERIFY(w && readyForKeys(w));
+            sqlite3 *db=nullptr;
+            QCOMPARE(sqlite3_open(QFile::encodeName(dir+"/browser.db").constData(),&db),SQLITE_OK);
+            auto closeDb=qScopeGuard([&]{sqlite3_close(db);});
+            QVERIFY(sqlite3_exec(db,"CREATE TRIGGER deny_edit BEFORE INSERT ON tabs "
+                "BEGIN SELECT RAISE(ABORT,'routine edit'); END;",nullptr,nullptr,nullptr)==SQLITE_OK);
+            QSignalSpy failures(&browser.session,&Session::writeFailed);
+            QVERIFY(evaluate(w,"current.alias='Retained';touchTab(current);save(false)").toBool());
+            // Finish the worker task without delivering its queued UI signal.
+            // Allow subsequent writes, so a misdirected move would succeed.
+            QVERIFY(!browser.session.load().contains("Retained"));
+            QVERIFY(sqlite3_exec(db,"DROP TRIGGER deny_edit",nullptr,nullptr,nullptr)==SQLITE_OK);
+            QVERIFY(evaluate(w,"confirmedMove(current,1)() && deferredCommands.length===1").toBool());
+            if (shutdown) {
+                QVERIFY(w->close());
+            } else {
+                QTRY_COMPARE(failures.count(),1);
+                QVERIFY(evaluate(w,"saveFailed && current.space===0 && !deferredCommands.length").toBool());
+                QVERIFY(evaluate(w,"save()").toBool());
+            }
+            QCOMPARE(failures.count(),1);
+            QTRY_VERIFY(!browser.session.writePending());
+            QCOMPARE(failures.count(),1);
+            QVERIFY(browser.session.load().contains("Retained"));
+        }
+        QVERIFY(Store::migrate(dir,true));
+        BrowserWindow restored;
+        QVERIFY(evaluate(restored.engine.rootObjects().value(0),
+                         "current.alias==='Retained' && current.space===0 && tabs.length===1").toBool());
     }
 
     void stableConfirmationTargets()
@@ -2446,7 +2493,7 @@ private:
                 // Exclude worker drain time without accidentally measuring a
                 // coalesced timer restart instead of a genuine queue submission.
                 QDeadlineTimer drain(5000);
-                while (browser.session.writePending() && !drain.hasExpired()) QThread::usleep(100);
+                while (browser.session.writePending() && !drain.hasExpired()) QCoreApplication::processEvents();
                 QVERIFY(!browser.session.writePending());
                 QElapsedTimer timer;
                 timer.start();

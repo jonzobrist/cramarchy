@@ -16,6 +16,7 @@ QtObject {
     property var failure: Connections {
         target: session
         function onWriteFailed() {
+            writer.browser.deferredCommands = []
             writer.browser.saveFailed = true
             writer.invalidate()
         }
