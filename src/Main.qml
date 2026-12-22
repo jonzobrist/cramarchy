@@ -676,9 +676,97 @@ ApplicationWindow {
         saveTimer.restart()
     }
     function cycleTab(step) {
-        if (!localTabs.length) return
-        const index = localTabs.findIndex(t => t.id === selectedId)
-        selectTab(localTabs[(index + step + localTabs.length) % localTabs.length].id)
+        if (!chooser.visible) {
+            if (peek.visible || localTabs.length < 2 || !current) return
+            chooser.order = [current].concat(localTabs.filter(t => t.id !== selectedId)
+                .sort((a,b) => b.visited - a.visited))
+            choices.currentIndex = 0
+            chooser.open()
+        }
+        const count = chooser.order.length
+        choices.currentIndex = (choices.currentIndex + step + count) % count
+    }
+
+    Popup {
+        id: chooser
+        property var order: []
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(440, win.width - 32)
+        height: Math.min(win.height - 32, 20 + Math.min(7, order.length) * 56)
+        padding: 10
+        modal: true
+        focus: true
+        dim: false
+        onOpened: choices.forceActiveFocus()
+        onClosed: order = []
+        Connections {
+            target: win
+            function onActiveChanged() { if (!win.active) chooser.close() }
+            function onSpaceChanged() { chooser.close() }
+            function onSelectedIdChanged() { chooser.close() }
+        }
+        function commit(index) {
+            const id = order[index]?.id
+            close()
+            if (id !== win.selectedId && win.localTabs.some(t => t.id === id))
+                win.selectTab(id)
+        }
+        background: Rectangle {
+            radius: 16
+            color: win.desktopColors ? theme.background : "#faf9ff"
+            border.color: Qt.alpha(win.ink, 0.24)
+        }
+        contentItem: ListView {
+            id: choices
+            clip: true
+            model: chooser.order
+            keyNavigationWraps: true
+            Keys.onReleased: event => {
+                if (event.key === Qt.Key_Control && !event.isAutoRepeat) {
+                    event.accepted = true
+                    chooser.commit(currentIndex)
+                }
+            }
+            Keys.onReturnPressed: chooser.commit(currentIndex)
+            delegate: Rectangle {
+                required property var modelData
+                required property int index
+                width: choices.width
+                height: 56
+                radius: 9
+                color: ListView.isCurrentItem ? Qt.alpha(theme.accent, 0.22)
+                    : pointer.hovered ? Qt.alpha(win.ink, 0.08) : "transparent"
+                HoverHandler { id: pointer }
+                TapHandler { onTapped: chooser.commit(index) }
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 12
+                    SiteMark { tab: modelData; Layout.preferredWidth: 24; Layout.preferredHeight: 24 }
+                    ColumnLayout {
+                        spacing: 1
+                        Layout.fillWidth: true
+                        Text {
+                            Layout.fillWidth: true
+                            text: win.caption(modelData)
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: win.ink
+                            font.weight: Font.DemiBold
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: session.siteName(modelData.url)
+                            visible: !!text
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: Qt.alpha(win.ink, 0.75)
+                            font.pixelSize: 12
+                        }
+                    }
+                }
+            }
+        }
     }
     Component.onCompleted: {
         const raw = session.load()
@@ -1036,6 +1124,24 @@ ApplicationWindow {
         })
         if (result.length) result.push({divider:true})
         return result.concat(today)
+    }
+    function sameSection(a, b) {
+        return !!a && !!b && a !== b && a.space === space && b.space === space &&
+            !a.favorite && !b.favorite && a.folder === b.folder && !!a.home === !!b.home &&
+            tabById.get(a.id) === a && tabById.get(b.id) === b
+    }
+    function reorderTabs(source, target) {
+        if (!sameSection(source, target)) return false
+        // Rotate just this section. Folder order depends on the first member's
+        // position, and other spaces can be interleaved in the stored array.
+        const group = localTabs.filter(t => t === source || sameSection(source, t))
+        const destination = group.indexOf(target)
+        group.splice(group.indexOf(source), 1)
+        group.splice(destination, 0, source)
+        let i = 0
+        tabs = tabs.map(t => t === source || sameSection(source, t) ? group[i++] : t)
+        if (ready) saveTimer.restart()
+        return true
     }
     function foldAll(collapse) {
         const state = Object.assign({}, folded)
@@ -1470,6 +1576,8 @@ ApplicationWindow {
             ListView {
                 id: list
                 objectName: "sidebarList"
+                property var dropTab: null
+                property bool dropAfter: false
                 Layout.preferredHeight: 500
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -1576,10 +1684,49 @@ ApplicationWindow {
                         height: 1
                         color: Qt.alpha(win.ink, 0.12)
                     }
+                    Rectangle {
+                        visible: !!row.tab && list.dropTab === row.tab
+                        width: row.width
+                        height: 3
+                        radius: 1.5
+                        color: theme.accent
+                        y: list.dropAfter ? row.height - height : 0
+                    }
                     MouseArea {
                         anchors.fill: parent
                         acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+                        property var sourceTab: null
+                        property real startY: 0
+                        property bool dragging: false
+                        preventStealing: !!row.tab
+                        onPressed: event => {
+                            dragging = false
+                            startY = event.y
+                            sourceTab = event.button === Qt.LeftButton ? row.tab : null
+                        }
+                        onPositionChanged: event => updateDrop(event)
+                        function updateDrop(event) {
+                            if (!sourceTab) return
+                            if (!dragging && Math.abs(event.y - startY) < Qt.styleHints.startDragDistance) return
+                            dragging = true
+                            const p = mapToItem(list.contentItem, event.x, event.y)
+                            const inside = list.contains(mapToItem(list, event.x, event.y))
+                            const index = inside ? list.indexAt(p.x, p.y) : -1
+                            const target = win.rows[index]?.tab
+                            list.dropAfter = index > row.index
+                            list.dropTab = win.sameSection(sourceTab, target) ? target : null
+                        }
+                        onCanceled: { sourceTab = null; list.dropTab = null }
+                        onReleased: event => {
+                            updateDrop(event)
+                            const target = list.dropTab
+                            const source = sourceTab
+                            sourceTab = null
+                            list.dropTab = null
+                            if (dragging && target) win.reorderTabs(source, target)
+                        }
                         onClicked: event => {
+                            if (dragging) return
                             if (row.modelData.folder) {
                                 if (event.button === Qt.RightButton) {
                                     folderActions.folder = row.modelData.folder

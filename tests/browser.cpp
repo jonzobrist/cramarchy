@@ -738,6 +738,56 @@ private slots:
         QCOMPARE(evaluate(w, "archive[0].title").toString(), "Example");
     }
 
+    void sidebarDragOrder()
+    {
+        BrowserWindow browser;
+        auto w = qobject_cast<QQuickWindow *>(browser.engine.rootObjects().value(0));
+        QVERIFY(w);
+        QVERIFY(readyForKeys(w));
+        evaluate(w, "newTab('about:blank'); newTab('about:blank')");
+        const auto selected = w->property("selectedId");
+        QTRY_VERIFY(evaluate(w, "!!list.itemAtIndex(2)").toBool());
+        auto center = [&](int i) {
+            auto item = evaluate(w, QString("list.itemAtIndex(%1)").arg(i)).value<QQuickItem *>();
+            return item ? item->mapToScene(item->boundingRect().center()).toPoint() : QPoint();
+        };
+        auto from = center(0), to = center(2);
+        QVERIFY(!from.isNull() && !to.isNull());
+        QTest::mousePress(w, Qt::LeftButton, {}, from);
+        QTest::mouseMove(w, center(1), 20);
+        QTest::mouseMove(w, to, 20);
+        QTRY_VERIFY(evaluate(w, "list.dropTab === localTabs[2]").toBool());
+        QTest::mouseRelease(w, Qt::LeftButton, {}, to);
+        QCOMPARE(evaluate(w, "localTabs.map(t => t.id).join(',')").toString(), "2,3,1");
+        QCOMPARE(w->property("selectedId"), selected);
+        QVERIFY(evaluate(w, "save()").toBool());
+        QCOMPARE(evaluate(w, "JSON.parse(session.load()).tabs.map(t => t.id).join(',')").toString(), "2,3,1");
+        QVERIFY(!evaluate(w, "localTabs[0].home='https://example.org/'; reorderTabs(localTabs[0], localTabs[1])").toBool());
+        QVERIFY(!evaluate(w, "reorderTabs(localTabs[2], Object.assign({},localTabs[1]))").toBool());
+    }
+
+    void recentTabChooser()
+    {
+        BrowserWindow browser;
+        auto w = qobject_cast<QQuickWindow *>(browser.engine.rootObjects().value(0));
+        QVERIFY(w);
+        QVERIFY(readyForKeys(w));
+        evaluate(w, "newTab('about:blank'); newTab('about:blank'); localTabs[0].visited=20; localTabs[1].visited=10");
+        const int original = w->property("selectedId").toInt();
+        const int recent = evaluate(w, "localTabs[0].id").toInt();
+        evaluate(w, "cycleTab(1)");
+        QVERIFY(evaluate(w, "chooser.visible && choices.currentIndex === 1").toBool());
+        QCOMPARE(w->property("selectedId").toInt(), original);
+        evaluate(w, "cycleTab(-1); cycleTab(-1)");
+        QCOMPARE(evaluate(w, "choices.currentIndex").toInt(), 2);
+        QTest::keyClick(w, Qt::Key_Escape);
+        QTRY_VERIFY(!evaluate(w, "chooser.visible").toBool());
+        QCOMPARE(w->property("selectedId").toInt(), original);
+        QTest::keyClick(w, Qt::Key_Tab, Qt::ControlModifier);
+        QTRY_COMPARE(w->property("selectedId").toInt(), recent);
+        QVERIFY(!evaluate(w, "chooser.visible").toBool());
+    }
+
     void desktopLayout()
     {
         BrowserWindow browser;

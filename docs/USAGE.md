@@ -8,6 +8,10 @@
 
 [CraCore portability audit and test instructions](../core/README.md)
 
+Drag a tab up or down within its section. The accent line shows where it will land. Drop outside the list to cancel. Unpinned tabs, pinned tabs and each folder have separate ordering. The active page stays selected.
+
+Hold Ctrl and press Tab to see recently used tabs in the current space. Keep pressing Tab to move through the list, or Shift+Tab to go back. Release Ctrl to switch, or press Escape to stay on the current page. A quick Ctrl+Tab returns to the last tab.
+
 The sidebar organizes tabs by space. Existing spaces keep the original left profile. Use **Space settings and profiles** to create or assign another profile, pick a search engine and choose a gradient. Spaces assigned to one profile share site data. Split view uses an independent right profile. Profiles persist between launches. The default layout follows [Cra’s Mac reference](https://github.com/VictorKildahl/cra/blob/1f1e0beaf24f61591144e8392c03c66371cb9e95/docs/screenshots/cra.jpg). Use **Settings → Browsing → Skin** to switch between **Cyberpunk** (default), **Follow Omarchy** and **Space gradients**. Existing desktop followers keep their preference. Regular windows save the selected skin. Chrome theme packages are unsupported.
 
 Open the sliders button above the sidebar for the browser menu. **Copy and export** groups links, quotes, screenshots, saved pages and PDFs. **Browser tools** contains search shortcuts, link routing, download location, task manager and developer tools. Use the arrow keys to navigate and Escape to dismiss. Cyberpunk uses Inter when available and falls back to the system font.
@@ -42,7 +46,7 @@ Switch spaces in the bottom dock. Drag icons to reorder spaces. Deleting a space
 | Ctrl+Shift+N | Open a private window |
 | Ctrl+H | Search history or switch to Archive |
 | Ctrl+F | Find text in the focused pane. Enter advances and Escape closes the field. |
-| Ctrl+Tab / Ctrl+Shift+Tab | Switch tabs in the current space |
+| Ctrl+Tab / Ctrl+Shift+Tab | Choose recent tabs in the current space, forward or backward |
 | Alt+Left / Alt+Right | Go back or forward |
 | Ctrl+= / Ctrl+- / Ctrl+0 | Zoom in, zoom out, or reset |
 | Escape | Leave a page’s fullscreen view |

@@ -2,6 +2,9 @@
 
 ## 1.4.0-dev · in progress
 
+- Hold Ctrl and press Tab to choose a recent tab in the current space. Release Ctrl to switch or press Escape to cancel.
+- Drag sidebar tabs into order within the same section or folder without changing the selected page.
+
 - Cancel queued sidebar actions when a routine SQLite save fails, including when the window closes before the failure notification arrives.
 - Recheck space and profile identities when confirming a move or merge. Spaces with identical names can now be distinguished by their position in the list.
 - Defer menu moves, confirmed merges and unloaded tab closes during a routine SQLite write. Keep the final checkpoint before publication.
