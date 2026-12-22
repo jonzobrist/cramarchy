@@ -2,6 +2,7 @@
 
 ## 1.4.0-dev · in progress
 
+- Cancel queued sidebar actions when a routine SQLite save fails, including when the window closes before the failure notification arrives.
 - Recheck space and profile identities when confirming a move or merge. Spaces with identical names can now be distinguished by their position in the list.
 - Defer menu moves, confirmed merges and unloaded tab closes during a routine SQLite write. Keep the final checkpoint before publication.
 - Exercise full-disk recovery and sudden guest power loss in an isolated ext4 virtual machine.
