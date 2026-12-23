@@ -2,6 +2,9 @@
 
 ## 1.4.0-dev · in progress
 
+- Frame notifications, tooltips and dialogs using the current theme. Keep keyboard focus while copying, offer Undo when archiving a tab and show persistent recovery guidance in the sidebar.
+- Highlight the safe choice when confirming destructive actions or answering a site permission request.
+
 - Hold Ctrl and press Tab to choose a recent tab in the current space. Release Ctrl to switch or press Escape to cancel.
 - Drag sidebar tabs into order within the same section or folder without changing the selected page.
 

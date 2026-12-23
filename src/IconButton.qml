@@ -15,9 +15,7 @@ ToolButton {
     icon.color: theme.cyberpunk && (hovered || visualFocus) ? theme.accent : ink
     opacity: enabled ? 1 : 0.32
     Accessible.name: hint
-    ToolTip.visible: hovered && enabled && !!hint
-    ToolTip.delay: 550
-    ToolTip.text: hint
+    SurfaceHint { visible: control.hovered && control.enabled && !!control.hint; text: control.hint }
     background: Rectangle {
         radius: 8
         antialiasing: true

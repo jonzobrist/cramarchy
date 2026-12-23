@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-Dialog {
+SurfaceDialog {
     id: reader
     anchors.centerIn: parent
     width: Math.min(810, parent.width - 30)

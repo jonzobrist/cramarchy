@@ -8,6 +8,10 @@
 
 [CraCore portability audit and test instructions](../core/README.md)
 
+Copy, archiving and PDF confirmations appear below the toolbar for about five seconds. Hover to keep a message visible. A newer message replaces the previous one. Use **Undo** to restore the specific archived tab, or **Show folder** to locate a saved PDF. Ctrl+Shift+T still restores the most recently closed tab after the message disappears.
+
+When a confirmation opens, check the highlighted button. Destructive prompts start on the safe choice. Press Tab to change buttons or Escape to cancel. Save failures remain in the sidebar. **Retry save** writes the current session and does not repeat a rejected operation.
+
 Drag a tab up or down within its section. The accent line shows where it will land. Drop outside the list to cancel. Unpinned tabs, pinned tabs and each folder have separate ordering. The active page stays selected.
 
 Hold Ctrl and press Tab to see recently used tabs in the current space. Keep pressing Tab to move through the list, or Shift+Tab to go back. Release Ctrl to switch, or press Escape to stay on the current page. A quick Ctrl+Tab returns to the last tab.

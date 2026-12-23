@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtWebEngine
 
-Dialog {
+SurfaceDialog {
     id: panel
     required property var browser
     anchors.centerIn: parent

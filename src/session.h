@@ -383,6 +383,10 @@ public:
         return true;
     }
 
+    Q_INVOKABLE QUrl outputFolder(const QString &path) const
+    {
+        return QUrl::fromLocalFile(QFileInfo(path).absolutePath());
+    }
     Q_INVOKABLE bool copyCleanUrl(const QUrl &url) const
     {
         const QString clean = cleanLink(url);

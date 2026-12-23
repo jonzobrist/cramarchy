@@ -80,6 +80,48 @@ private slots:
         QTRY_VERIFY(!evaluate(window, "mainMenu.visible").toBool());
     }
 
+    void messageSurfaces()
+    {
+        BrowserWindow browser;
+        auto w = qobject_cast<QQuickWindow *>(browser.engine.rootObjects().value(0));
+        QVERIFY(w && readyForKeys(w));
+        if (qEnvironmentVariableIsSet("CRAMARCHY_MESSAGE_DESKTOP"))
+            browser.theme.setCyberpunk(false);
+        w->resize(720, 570);
+        evaluate(w, "left.editAddress()");
+        QTRY_VERIFY(evaluate(w, "left.editingAddress").toBool());
+        QPointer<QQuickItem> before = w->activeFocusItem();
+        evaluate(w, "pdfFinished('/tmp/test.pdf', true)");
+        QTRY_VERIFY(evaluate(w, "notice.opened && !!notice.callback").toBool());
+        QCOMPARE(w->activeFocusItem(), before.data());
+        QVERIFY(evaluate(w, "notice.x >= 0 && notice.x + notice.width <= width").toBool());
+        const auto prefix = qEnvironmentVariable("CRAMARCHY_MESSAGE_SHOTS");
+        if (!prefix.isEmpty()) QVERIFY(w->grabWindow().save(prefix + "-toast.png"));
+        evaluate(w, "notice.post('Copy failed',true); notice.post('Copy failed',true)");
+        QVERIFY(evaluate(w, "notice.failure && !notice.callback && notice.message === 'Copy failed'").toBool());
+        evaluate(w, "notice.close(); saveFailed = true");
+        QTRY_VERIFY(evaluate(w, "!notice.visible && sessionBanner.visible").toBool());
+        evaluate(w, "erase.open()");
+        QTRY_VERIFY(evaluate(w, "erase.opened && erase.activeFocus").toBool());
+        QTRY_COMPARE(w->activeFocusItem()->property("text").toString(), "Cancel");
+        if (!prefix.isEmpty()) {
+            QTest::qWait(150);
+            QVERIFY(w->grabWindow().save(prefix + "-dialog.png"));
+        }
+        QTest::keyClick(w, Qt::Key_Escape);
+        QTRY_VERIFY(!evaluate(w, "erase.visible").toBool());
+        QVERIFY(before);
+        QTRY_COMPARE(w->activeFocusItem(), before.data());
+        evaluate(w, "saveFailed = false");
+        QVERIFY(!evaluate(w, "sessionBanner.visible").toBool());
+        evaluate(w, "newTab('http://127.0.0.1:1/undo')");
+        const auto tab = w->property("selectedId");
+        QVERIFY(evaluate(w, "closeTab(current).ok && !!notice.callback").toBool());
+        evaluate(w, "notice.callback()");
+        QCOMPARE(w->property("selectedId"), tab);
+        QVERIFY(evaluate(w, "archive.length === 0").toBool());
+    }
+
     void skinRoundTrip()
     {
         {
@@ -963,7 +1005,9 @@ private slots:
 
     void fakeHostLifecycle()
     {
+        Theme theme;
         QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
         QQmlComponent component(&engine,QUrl::fromLocalFile(QFINDTESTDATA("FakeHost.qml")));
         QVERIFY2(component.isReady(),qPrintable(component.errorString()));
         QScopedPointer<QObject> fixture(component.create());
@@ -2043,6 +2087,9 @@ private slots:
                 return true
             })())JS").toBool());
             QTRY_VERIFY_WITH_TIMEOUT(browser.session.load().contains("queued-149"),4000);
+            // The worker can commit before the UI receives writeDrained. Until
+            // then save(false) coalesces into the timer instead of submitting.
+            QTRY_VERIFY(!browser.session.writePending());
             evaluate(w,"current.alias='saved edit'");
             evaluate(w,"touchTab(current)");
             QVERIFY(evaluate(w,"save(false)").toBool());

@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtWebEngine
 
-Dialog {
+SurfaceDialog {
     id: prompt
     objectName: "permissionPrompt"
     anchors.centerIn: Overlay.overlay
@@ -58,8 +58,11 @@ Dialog {
         wrapMode: Text.Wrap
         text: prompt.pending ? qsTr("Allow %1 to access %2?").arg(prompt.pending.origin).arg(prompt.capability) : ""
     }
+    safeButton: blockButton
     footer: DialogButtonBox {
-        Button { text: qsTr("Block"); DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
-        Button { text: qsTr("Allow"); DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole }
+        background: Item {}
+        padding: 12
+        SurfaceButton { id: blockButton; text: qsTr("Block"); DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
+        SurfaceButton { text: qsTr("Allow"); DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole }
     }
 }

@@ -9,6 +9,7 @@ ColumnLayout {
     required property WebEngineProfile paneProfile
     required property bool selected
     required property int searchEngine
+    signal pdfFinished(string path, bool ok)
     signal activated()
     signal pageVisited(string address, string pageTitle)
     signal fullscreenChangedByPage(bool enabled)
@@ -278,8 +279,10 @@ ColumnLayout {
         id: permission
         onMediaGranted: pane.captureRequested = true
     }
-    Dialog {
+    SurfaceDialog {
         id: leave
+        actionLabel: qsTr("Leave")
+        cancelLabel: qsTr("Stay")
         objectName: "confirmPageClose"
         width: Math.min(380, (Overlay.overlay?.width || 420) - 40)
         property var request: null
@@ -330,10 +333,7 @@ ColumnLayout {
                 request.accept()
                 pane.fullscreenChangedByPage(request.toggleOn)
             }
-            onPdfPrintingFinished: (path, success) => {
-                pdfResult.text = success ? qsTr("PDF saved") : qsTr("Could not save PDF")
-                pdfResult.open()
-            }
+            onPdfPrintingFinished: (path, success) => pane.pdfFinished(path, success)
             onLinkHovered: target => destination.text = target.toString()
             onFindTextFinished: result => matches.text = result.activeMatch + " / " + result.numberOfMatches
             onRenderProcessTerminated: (status, code) => {
@@ -421,7 +421,6 @@ ColumnLayout {
             onActiveFocusChanged: if (activeFocus) pane.activated()
         }
     }
-    ToolTip { id: pdfResult; timeout: 2000 }
     Loader {
         id: inspector
         objectName: "inspector"

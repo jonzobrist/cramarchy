@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
 
-Dialog {
+SurfaceDialog {
     id: library
     required property string profileKey
     required property var history
@@ -88,8 +88,9 @@ Dialog {
             onClicked: library.confirmClear()
         }
     }
-    Dialog {
+    SurfaceDialog {
         id: confirm
+        actionLabel: qsTr("Clear")
         objectName: "confirmLibraryClear"
         property int section
         property string owner

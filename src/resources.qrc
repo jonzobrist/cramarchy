@@ -1,5 +1,11 @@
 <RCC><qresource prefix="/">
   <file>engine/TabHost.qml</file>
+  <file>SurfaceButton.qml</file>
+  <file>SurfaceFrame.qml</file>
+  <file>SurfaceDialog.qml</file>
+  <file>SurfaceHint.qml</file>
+  <file>Notice.qml</file>
+  <file>SessionBanner.qml</file>
   <file>Main.qml</file>
   <file>sidebar/SidebarRows.qml</file>
   <file>storage/SessionWriter.qml</file>

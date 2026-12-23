@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtWebEngine
 
-Dialog {
+SurfaceDialog {
     id: panel
     objectName: "downloads"
     title: qsTr("Downloads")

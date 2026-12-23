@@ -49,11 +49,10 @@ ApplicationWindow {
     Capture {
         id: capture
         onCompleted: success => {
-            captureStatus.text = success ? qsTr("Image copied") : qsTr("Could not copy image")
-            captureStatus.open()
+            notice.post(success ? qsTr("Image copied") : qsTr("Could not copy image"), !success)
         }
     }
-    ToolTip { id: captureStatus; timeout: 1800; x: (win.width - width) / 2; y: 12 }
+    Notice { id: notice }
     function showTasks() { tasks.open() }
     function manageBackground(now = Date.now()) {
         for (const tab of tabs) {
@@ -124,7 +123,7 @@ ApplicationWindow {
     function showShortcuts() { shortcuts.open() }
     BoostEditor { id: boostEditor; browser: win }
     BrowserMenu { id: mainMenu; browser: win }
-    Dialog {
+    SurfaceDialog {
         id: shortcuts
         anchors.centerIn: parent
         title: "Cramarchy " + Qt.application.version + " · " + qsTr("Keyboard shortcuts")
@@ -620,7 +619,19 @@ ApplicationWindow {
             left.navigate(safeUrl(t.home))
             return
         }
-        return tabCommands.dispatch("tab.archive", {id:t.id})
+        const result = tabCommands.dispatch("tab.archive", {id:t.id})
+        if (result.ok && archive[0] === t) {
+            notice.post(qsTr("Tab archived"), false, qsTr("Undo"), () => {
+                if (archive.includes(t)) restoreTab(t.id)
+            })
+        }
+        return result
+    }
+    function pdfFinished(path, ok) {
+        if (ok) {
+            const folder = session.outputFolder(path)
+            notice.post(qsTr("PDF saved"), false, qsTr("Show folder"), () => Qt.openUrlExternally(folder))
+        } else notice.post(qsTr("Could not save PDF"), true)
     }
     function restoreTab(id) {
         const target = id === undefined ? archive[0]?.id : id
@@ -889,8 +900,9 @@ ApplicationWindow {
     Downloads { id: downloads }
     Shortcut { sequence: "Ctrl+J"; onActivated: downloads.open() }
     property bool confirmExit: false
-    Dialog {
+    SurfaceDialog {
         id: exitPrompt
+        actionLabel: qsTr("Quit")
         anchors.centerIn: parent
         title: qsTr("Cancel downloads and quit?")
         modal: true
@@ -939,9 +951,8 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+0"; onActivated: win.activePane.view.zoomFactor = 1 }
     Shortcut {
         sequence: "Ctrl+Shift+C"
-        onActivated: if (session.copyCleanUrl(win.activePane.view.url)) copied.open()
+        onActivated: if (session.copyCleanUrl(win.activePane.view.url)) notice.post(qsTr("Link copied"))
     }
-    ToolTip { id: copied; text: qsTr("Link copied"); timeout: 1300; x: (win.width - width) / 2; y: 12 }
     Shortcut { sequence: "Ctrl+L"; onActivated: win.activePane.editAddress() }
     Shortcut { sequence: "Ctrl+T"; onActivated: win.openCommand() }
     Shortcut { sequence: "Ctrl+W"; onActivated: peek.visible ? peek.close() : win.activePane === right ? win.toggleSplit() : win.requestClose(win.current) }
@@ -1022,6 +1033,7 @@ ApplicationWindow {
     Component {
         id: tabComponent
         BrowserPane {
+            onPdfFinished: (path, ok) => win.pdfFinished(path, ok)
             id: tab
             property var resumePoint: null
             property double nextSleepProbe: 0
@@ -1210,7 +1222,7 @@ ApplicationWindow {
             }
         }
     }
-    Dialog {
+    SurfaceDialog {
         id: renameTab
         property var tab
         anchors.centerIn: parent
@@ -1230,7 +1242,7 @@ ApplicationWindow {
         }
         onAccepted: { tab.alias = tabName.text.trim(); win.touchTab(tab) }
     }
-    component Confirmation: Dialog {
+    component Confirmation: SurfaceDialog {
         id: confirmation
         required property string message
         anchors.centerIn: parent
@@ -1245,6 +1257,7 @@ ApplicationWindow {
     }
     Confirmation {
         id: unloadDialog
+        actionLabel: qsTr("Unload")
         property var tab
         title: qsTr("Unload background tab?")
         message: qsTr("Unsaved edits and navigation history will be lost.")
@@ -1252,6 +1265,7 @@ ApplicationWindow {
     }
     Confirmation {
         id: erase
+        actionLabel: qsTr("Clear data")
         property var profile
         title: qsTr("Clear cookies and HTTP cache?")
         message: qsTr("This signs you out of sites across the current profile. Local storage remains.")
@@ -1259,6 +1273,7 @@ ApplicationWindow {
     }
     Confirmation {
         id: batch
+        actionLabel: resetting ? qsTr("Reset pins") : qsTr("Archive")
         property int keepId: -1
         property bool resetting: false
         function start(keep, reset) { keepId = keep; resetting = reset; open() }
@@ -1267,7 +1282,7 @@ ApplicationWindow {
         message: qsTr("Unsaved page edits will be lost. Other spaces stay open.")
         onAccepted: resetting ? win.resetPinsInSpace() : win.archiveToday(keepId)
     }
-    Dialog {
+    SurfaceDialog {
         id: editPin
         property var tab
         anchors.centerIn: parent
@@ -1291,7 +1306,7 @@ ApplicationWindow {
             text: qsTr("Copy all links")
             onTriggered: {
                 const links = win.localTabs.filter(t => t.folder === folderActions.folder).map(t => t.home || t.url)
-                if (session.copyLinks(links)) copied.open()
+                if (session.copyLinks(links)) notice.post(qsTr("Links copied"))
             }
         }
         ActionRow { text: qsTr("Turn folder into space"); onTriggered: win.folderToSpace(folderActions.folder) }
@@ -1402,7 +1417,7 @@ ApplicationWindow {
         onAccepted: if (commit) commit()
         onClosed: commit = null
     }
-    Dialog {
+    SurfaceDialog {
         id: iconDialog
         title: qsTr("Space icon")
         anchors.centerIn: parent
@@ -1426,8 +1441,9 @@ ApplicationWindow {
             }
         }
     }
-    Dialog {
+    SurfaceDialog {
         id: deleteSpace
+        actionLabel: qsTr("Delete space")
         anchors.centerIn: parent
         modal: true
         width: Math.min(win.width - 36, 440)
@@ -1610,8 +1626,7 @@ ApplicationWindow {
                                      : Qt.alpha(win.ink, tileHover.hovered ? 0.13 : 0.055)
                                 SiteMark { tab: tile.modelData; anchors.centerIn: parent; width: 24; height: 24 }
                                 HoverHandler { id: tileHover }
-                                ToolTip.visible: tileHover.hovered
-                                ToolTip.text: win.caption(modelData)
+                                SurfaceHint { visible: tileHover.hovered; text: win.caption(tile.modelData) }
                                 Accessible.name: win.caption(modelData)
                                 Accessible.role: Accessible.Button
                                 TapHandler { onTapped: win.selectTab(tile.modelData.id) }
@@ -1674,9 +1689,11 @@ ApplicationWindow {
                         color: theme.accent
                     }
                     HoverHandler { id: rowHover }
-                    ToolTip.visible: rowHover.hovered && !!tab && tab.url !== "about:blank"
-                    ToolTip.delay: 750
-                    ToolTip.text: { rowRevision; return tab ? win.caption(tab) + "\n" + session.siteName(tab.url) : "" }
+                    SurfaceHint {
+                        visible: rowHover.hovered && !!row.tab && row.tab.url !== "about:blank"
+                        delay: 750
+                        text: { row.rowRevision; return row.tab ? win.caption(row.tab) + "\n" + session.siteName(row.tab.url) : "" }
+                    }
                     Rectangle {
                         visible: !!row.modelData.divider
                         anchors.centerIn: parent
@@ -1812,15 +1829,7 @@ ApplicationWindow {
                     }
                 }
             }
-            Text {
-                visible: win.damaged || win.saveFailed || win.cleanupPending || win.recovered
-                text: win.damaged ? qsTr("Session unreadable. Saving disabled. Close the browser and run cramarchy doctor.")
-                    : win.saveFailed ? qsTr("Session could not be saved")
-                    : win.cleanupPending ? qsTr("Cleared. Retrying disk cleanup…") : qsTr("Restored previous session")
-                Layout.fillWidth: true
-                color: win.ink
-                wrapMode: Text.Wrap
-            }
+            SessionBanner { id: sessionBanner; browser: win; Layout.fillWidth: true }
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Qt.alpha(win.ink, 0.09) }
             RowLayout {
                 spacing: 1
@@ -1852,8 +1861,7 @@ ApplicationWindow {
                             required property int index
                             required property string modelData
                             width: 34; height: 34
-                            ToolTip.visible: hovered
-                            ToolTip.text: modelData
+                            SurfaceHint { visible: parent.hovered; text: parent.modelData }
                             Accessible.name: modelData
                             objectName: "spaceButton" + index
                             // Keep keyboard navigation without committing the
@@ -1921,9 +1929,7 @@ ApplicationWindow {
                 height: win.stacked ? 8 : parent.height
                 hoverEnabled: true
                 cursorShape: win.stacked ? Qt.SplitVCursor : Qt.SplitHCursor
-                ToolTip.visible: containsMouse && !pressed
-                ToolTip.delay: 600
-                ToolTip.text: qsTr("Drag to resize · Double-click to flip")
+                SurfaceHint { visible: divider.containsMouse && !divider.pressed; text: qsTr("Drag to resize · Double-click to flip") }
                 onPositionChanged: mouse => {
                     if (!pressed) return
                     const pos = mapToItem(panes, mouse.x, mouse.y)
@@ -1940,6 +1946,7 @@ ApplicationWindow {
                 }
             }
             BrowserPane {
+                onPdfFinished: (path, ok) => win.pdfFinished(path, ok)
                 id: right
                 objectName: "right"
                 onFullscreenChangedByPage: enabled => win.fullscreen(right, enabled)
@@ -1971,8 +1978,9 @@ ApplicationWindow {
         }
     }
 
-    Dialog {
+    SurfaceDialog {
         id: mergeDialog
+        actionLabel: qsTr("Merge")
         property var source: null
         property var targets: []
         onAboutToShow: {
@@ -2008,7 +2016,7 @@ ApplicationWindow {
             })
         }
     }
-    Dialog {
+    SurfaceDialog {
         id: naming
         objectName: "naming"
         property var item
@@ -2044,13 +2052,13 @@ ApplicationWindow {
         }
     }
     function copyMarkdown() {
-        if (session.copyMarkdown(activePane.view.url, activePane.view.title)) copied.open()
+        if (session.copyMarkdown(activePane.view.url, activePane.view.title)) notice.post(qsTr("Markdown copied"))
     }
     function copyQuote() {
         const pane = activePane
         const url = pane.view.url
         pane.readSelection(selection => {
-            if (activePane === pane && selection && session.copyQuote(url, selection)) copied.open()
+            if (activePane === pane && selection && session.copyQuote(url, selection)) notice.post(qsTr("Quote copied"))
         })
     }
     function pasteAndGo() {

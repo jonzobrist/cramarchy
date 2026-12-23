@@ -14,6 +14,8 @@ Run `bin/test-power` on an x86_64 Linux test host with rootless Podman for full-
 
 Run `bin/build`, `core/test-upstream.sh`, `REPEAT=3 bin/test-headless` and `scripts/check-tree.sh`. Inspect the window on light and dark themes and at narrow widths for UI changes. Record which checks actually ran. A successful extension probe can report an unavailable API. For performance changes include the build type, workload, sample count and units. Use [the architecture review](docs/reviews/1.3-architecture.md) as a baseline.
 
+Run `tests/messages.sh` after building to check notification and dialog focus with disposable Cyberpunk, dark and light palettes at 100%, 125%, 150% and 200% scale. The script writes paired PNGs under a new build directory. Inspect the address field, button focus ring, recovery banner, wrapping and frame edges. The script checks behavior and geometry automatically. It does not compare pixels against golden images.
+
 ## Updating Cra
 
 Review an exact upstream commit in a separate checkout. From the root of Cramarchy, run the following with the checkout path and reviewed SHA.

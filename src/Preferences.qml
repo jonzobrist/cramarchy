@@ -3,7 +3,7 @@ import QtQuick.Layouts
 import QtQuick.Controls
 import QtWebEngine
 
-Dialog {
+SurfaceDialog {
     id: settings
     required property var browser
     anchors.centerIn: parent
@@ -175,8 +175,9 @@ Dialog {
             }
         }
     }
-    Dialog {
+    SurfaceDialog {
         id: confirmInstall
+        actionLabel: qsTr("Install")
         width: 420
         property string path
         anchors.centerIn: Overlay.overlay
@@ -345,14 +346,21 @@ Dialog {
         }
         Label {
             visible: text.length > 0
+            padding: 10
+            background: Rectangle {
+                radius: 8
+                color: Qt.alpha(theme.accent, 0.09)
+                border.color: Qt.alpha(theme.accent, 0.4)
+            }
             text: settings.message
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             Layout.fillWidth: true
         }
     }
-    Dialog {
+    SurfaceDialog {
         id: preview
+        actionLabel: qsTr("Import")
         anchors.centerIn: Overlay.overlay
         modal: true
         width: settings.width
@@ -380,6 +388,7 @@ Dialog {
     }
     Popup {
         id: popup
+        background: SurfaceFrame {}
         anchors.centerIn: Overlay.overlay
         width: settings.width - 24
         height: settings.height - 24
