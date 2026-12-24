@@ -2,6 +2,8 @@
 
 The release target is the desktop workflows in [the feature inventory](features.html), the registered Cra commands and the searchable preferences at upstream revision 1f1e0bea. The baseline is Arc for Mac as observed in [the parity audit](https://github.com/VictorKildahl/cra/blob/1f1e0beaf24f61591144e8392c03c66371cb9e95/docs/arc-parity.md) and Cra’s implementation where Arc has no equivalent. Compare actions, resulting state, focus, saved data and error paths. Use Linux keyboard conventions. When the two browsers disagree, prefer Arc’s documented default and retain Cra’s alternate as a setting where feasible. Record both behaviors. Keep historical, mobile and platform-dependent items visible.
 
+[Compare desktop browser workflows and gaps](browser-comparison.html)
+
 ## Everyday browsing acceptance checks
 
 For 1.4, test these interactions on Thoth with disposable profiles. Track comparison against a running Arc or Cra build separately. Passing the storage suite alone cannot establish desktop parity.
