@@ -83,6 +83,8 @@ QtObject {
     function release(id) {
         const page = pages[id]
         if (!page) return
+        if (browser.paired === page) browser.unpair()
+        if (page.companion) page.companion.detach()
         delete pages[id]
         page.cancelOperations()
         if (browser.cinema === page) browser.fullscreen(page, false)

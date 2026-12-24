@@ -9,26 +9,26 @@ table{border-collapse:collapse;width:100%;text-align:left;font-size:13px}td,th{v
 [hidden]{display:none!important}@media(max-width:550px){thead{display:none}td,th,tr{display:block}td,th,td:nth-child(2),td:nth-child(3){width:auto;border:0;padding:3px 0}td:before{content:attr(data-label) " · ";font-weight:600}tr{padding:8px 0;border-bottom:1px solid #8997ab50}small{display:inline;margin-left:8px}}
 </style>
 <main>
-<p><strong>267 desktop features</strong> · Cramarchy 1.4.0-dev at 02d7636 · 23 Dec 2026</p>
+<p><strong>267 desktop features</strong> · Cramarchy 1.4.0-dev · 23 Dec 2026</p>
 <div class="bar" aria-hidden="true"></div><div class="legend"></div>
 <label>Compare <select><option value="">All workflows</option><option>Next</option><option>Later</option><option>Keep</option></select></label>
 <table><thead><tr><th>Workflow</th><th>Peer behavior</th><th>Cramarchy today</th><th>Recommended test</th></tr></thead><tbody></tbody></table>
 <footer>
 <p>Next and Later are proposed priorities. Keep marks a working baseline. The bar counts inventory entries equally, including platform-specific features. Verified means a local check passed. Implemented means code exists. Neither guarantees parity.</p>
-<p>Peer links lead to vendor documentation. Arc and Cra use the <a href="https://github.com/jonzobrist/cramarchy/blob/02d7636/docs/features.html">project inventory</a> and Cra revision 1f1e0bea. <a href="https://resources.arc.net/hc/en-us/articles/44413577819159-Arc-Sunset-Frequently-Asked-Questions">Arc desktop retired December 22</a>. Its behavior is historical. These are selected comparisons, not live tests of peer builds.</p>
+<p>Peer links lead to vendor documentation. Arc and Cra use the <a href="features.html">project inventory</a> and Cra revision 1f1e0bea. <a href="https://resources.arc.net/hc/en-us/articles/44413577819159-Arc-Sunset-Frequently-Asked-Questions">Arc desktop retired December 22</a>. Its behavior is historical. These are selected comparisons, not live tests of peer builds.</p>
 </footer>
 </main>
 <script>
-const counts=[['Missing',110,'#d56859'],['Partial',44,'#d9a136'],['Unverified',13,'#939bad'],['Implemented',37,'#588ad5'],['Verified',63,'#269983']]
+const counts=[['Missing',106,'#d56859'],['Partial',47,'#d9a136'],['Unverified',13,'#939bad'],['Implemented',37,'#588ad5'],['Verified',64,'#269983']]
 for(const [label,n,color] of counts){
  document.querySelector('.bar').insertAdjacentHTML('beforeend','<div style="flex:'+n+';background:'+color+'"></div>')
  document.querySelector('.legend').insertAdjacentHTML('beforeend','<span style="--c:'+color+'">'+n+' '+label+'</span>')
 }
 const zen='https://docs.zen-browser.app/user-manual/', viv='https://help.vivaldi.com/desktop/', dia='https://www.diabrowser.com/changelog/mac', edge='https://support.microsoft.com/en-us/edge/'
 const rows=[
-['Next','Organize tabs','Arc and Cra support nested folders. <a href="'+viv+'tabs/tab-selection/">Vivaldi</a> supports multi-selection.','Flat folders and dragging within a section.','Move a selection into a subfolder in another space. Undo, restart and verify pinned homes.'],
-['Next','Split live tabs','<a href="'+zen+'split-view">Zen</a> accepts a dragged tab. <a href="https://support.mozilla.org/en-US/kb/split-view-firefox">Firefox</a> pairs two tabs. <a href="'+viv+'tabs/tab-tiling/">Vivaldi</a> tiles larger sets.','Second pane opens a URL in another profile.','Pair two existing tabs. Preserve forms and histories when separating them. Restore the pair after restart.'],
-['Next','Multiple windows','Arc, Cra and <a href="'+zen+'window-sync">Zen</a> share tab lists between windows.','One main window plus Little Window.','Rename a pin in one window. Update both while keeping each selection independent.'],
+['Next','Organize tabs','Arc and Cra support nested folders. <a href="'+viv+'tabs/tab-selection/">Vivaldi</a> supports multi-selection.','Nested folder paths, Ctrl-click groups, folder drops and space moves.','Drag a whole folder tree, undo and restart. Verify pinned homes.'],
+['Next','Split live tabs','<a href="'+zen+'split-view">Zen</a> accepts a dragged tab. <a href="https://support.mozilla.org/en-US/kb/split-view-firefox">Firefox</a> pairs two tabs. <a href="'+viv+'tabs/tab-tiling/">Vivaldi</a> tiles larger sets.','Drag to pair live tabs, or open a separate profile.','Save multiple groups and restore their focused panes per space.'],
+['Next','Multiple windows','Arc, Cra and <a href="'+zen+'window-sync">Zen</a> share tab lists between windows.','Shared companions with independent selection and a compact list.','Restore windows and tree expansion after restarting.'],
 ['Next','Preview links','<a href="'+zen+'glance">Zen Glance</a> previews links. <a href="'+dia+'">Dia on Mac</a> expands Peek to a tab or split.','Peek promotes to a tab.','Promote a redirected preview into a split without reloading. Escape should restore focus.'],
 ['Later','Session recovery','<a href="'+viv+'tabs/session-management/">Vivaldi</a> saves named tab sets. Arc and Cra offered dated restore choices.','Session reopen and backup recovery. No dated picker.','Preview and restore a dated snapshot without overwriting newer work.'],
 ['Later','Device continuity','<a href="'+edge+'getting-started-with-microsoft-edge-workspaces">Edge</a> syncs workspaces. Cra lists folder or iCloud sync.','Manual transfer. No sidebar sync.','Edit offline on two machines, reconnect and resolve conflicts without reviving deleted items.'],

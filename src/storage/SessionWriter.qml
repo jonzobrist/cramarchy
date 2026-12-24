@@ -35,7 +35,7 @@ QtObject {
             engines:w.engines, palettes:w.palettes, downloadFolders:w.downloadFolders, boosts:w.boosts,
             routes:w.routes, providers:w.providers, chatSearch:w.chatSearch, saverMode:w.saverMode,
             keepHosts:w.keepHosts, quickLinks:w.quickLinks, littleMinutes:w.littleMinutes,
-            nextId:w.nextId, selectedId:w.selectedId, split:w.split, stacked:w.stacked, splitRatio:w.splitRatio,
+            nextId:w.nextId, selectedId:w.selectedId, split:w.split, pairedTabId:w.paired?.tabId || 0, stacked:w.stacked, splitRatio:w.splitRatio,
             searchEngine:w.searchEngine, archiveHours:w.archiveHours, resetPins:w.resetPins, sidebar:w.sidebar,
             sidebarWidth:w.sidebarWidth, skin:w.skin, desktopColors:w.desktopColors, sidebarRight:w.sidebarRight,
             spaceIcons:w.spaceIcons, secondary:w.secondaryAddress

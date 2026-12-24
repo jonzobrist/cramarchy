@@ -6,6 +6,7 @@
   <file>SurfaceHint.qml</file>
   <file>Notice.qml</file>
   <file>SessionBanner.qml</file>
+  <file>SharedWindow.qml</file>
   <file>Main.qml</file>
   <file>sidebar/SidebarRows.qml</file>
   <file>storage/SessionWriter.qml</file>

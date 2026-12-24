@@ -2,6 +2,9 @@
 
 ## 1.4.0-dev · in progress
 
+- Organize tabs in nested folders, Ctrl-click to move several tabs, and drop them onto folders or space icons.
+- Pair live tabs by dragging onto the page, reopen the active pair on restart, and open shared companion windows with Ctrl+N.
+
 - Frame notifications, tooltips and dialogs using the current theme. Keep keyboard focus while copying, offer Undo when archiving a tab and show persistent recovery guidance in the sidebar.
 - Highlight the safe choice when confirming destructive actions or answering a site permission request.
 

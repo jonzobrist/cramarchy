@@ -124,6 +124,7 @@ ColumnLayout {
     signal toggleSidebar()
     signal toggleSplit()
     property bool desktopColors: false
+    property bool allowSplit: true
     property bool splitMode: false
     property color toolbarColor: "#414ed5"
     readonly property color barColor: desktopColors ? theme.background : toolbarColor
@@ -223,6 +224,7 @@ ColumnLayout {
                 onClicked: page.zoomFactor = 1
             }
             IconButton {
+                visible: pane.allowSplit
                 glyph: "split"; ink: pane.ink
                 hint: pane.splitMode ? qsTr("Close split") : qsTr("Split view")
                 onClicked: pane.toggleSplit()

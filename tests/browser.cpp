@@ -780,6 +780,98 @@ private slots:
         QCOMPARE(evaluate(w, "archive[0].title").toString(), "Example");
     }
 
+    void workflowDrops()
+    {
+        BrowserWindow browser;
+        auto w = qobject_cast<QQuickWindow *>(browser.engine.rootObjects().value(0));
+        QVERIFY(w && readyForKeys(w));
+        evaluate(w, "spaces=['Home','Work']; newTab('http://127.0.0.1:1/a'); newTab('http://127.0.0.1:1/b')");
+        QTRY_VERIFY(evaluate(w, "!!list.itemAtIndex(2) && !!spaceDock.itemAtIndex(1)").toBool());
+        auto center = [&](int i) {
+            return evaluate(w, QString("list.itemAtIndex(%1).mapToItem(null,60,15)").arg(i)).toPointF().toPoint();
+        };
+        auto drag = [&](QPoint from, QPoint to) {
+            QTest::mousePress(w, Qt::LeftButton, {}, from);
+            QTest::mouseMove(w, (from + to) / 2, 20);
+            QTest::mouseMove(w, to, 20);
+            QTest::mouseRelease(w, Qt::LeftButton, {}, to);
+        };
+        drag(center(1), QPoint(w->width() / 2, center(1).y()));
+        QTRY_VERIFY(evaluate(w, "paired?.tabId===2").toBool());
+        evaluate(w, "toggleSplit()");
+        QTest::mouseClick(w, Qt::LeftButton, Qt::ControlModifier, center(1));
+        QTest::mouseClick(w, Qt::LeftButton, Qt::ControlModifier, center(2));
+        QCOMPARE(evaluate(w, "marked.length").toInt(), 2);
+        drag(center(1), evaluate(w, "spaceDock.itemAtIndex(1).mapToItem(null,17,17)").toPointF().toPoint());
+        QTRY_VERIFY(evaluate(w, "space===1 && localTabs.length===2 && selectedId===3").toBool());
+        evaluate(w, "notice.callback()");
+        QTRY_VERIFY(evaluate(w, "space===0 && localTabs.length===3").toBool());
+    }
+
+    void nestedOrganization()
+    {
+        {
+            BrowserWindow browser;
+            auto w = browser.engine.rootObjects().value(0);
+            QVERIFY(w);
+            evaluate(w, "spaces=['Home','Work']; newTab('http://127.0.0.1:1/a'); newTab('http://127.0.0.1:1/b')");
+            QVERIFY(evaluate(w, "markTab(tabs[1]); markTab(tabs[2]); organize(selection(current), space, 'Project/Inbox')").toBool());
+            QCOMPARE(evaluate(w, "rows.filter(r=>r.folder).map(r=>r.folder).join(',')").toString(), "Project,Project/Inbox");
+            evaluate(w, "foldAll(true)");
+            QCOMPARE(evaluate(w, "rows.filter(r=>r.child).length").toInt(), 0);
+            evaluate(w, "selectTab(2)");
+            QCOMPARE(evaluate(w, "rows.filter(r=>r.child).length").toInt(), 2);
+            QVERIFY(evaluate(w, "notice.callback(); localTabs.every(t=>!t.folder && !t.home)").toBool());
+            QVERIFY(evaluate(w, "organize(tabs.slice(1), space, 'Project/Inbox')").toBool());
+            QVERIFY(evaluate(w, "markTab(tabs[1]); markTab(tabs[2]); sendToSpace(current,1); space===1 && localTabs.length===2").toBool());
+            QVERIFY(evaluate(w, "save()").toBool());
+        }
+        BrowserWindow restored;
+        auto w = restored.engine.rootObjects().value(0);
+        QVERIFY(w);
+        QVERIFY(evaluate(w, "space===1 && localTabs.length===2 && localTabs.every(t=>t.folder==='Project/Inbox' && t.home)").toBool());
+    }
+
+    void liveWorkspaces()
+    {
+        QTcpServer site;
+        QVERIFY(site.listen(QHostAddress::LocalHost));
+        connect(&site, &QTcpServer::newConnection, this, [&] {
+            auto socket = site.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket] {
+                socket->readAll();
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<title>loaded</title><input>");
+                socket->disconnectFromHost();
+            });
+        });
+        {
+            BrowserWindow browser;
+            auto w = qobject_cast<QQuickWindow *>(browser.engine.rootObjects().value(0));
+            QVERIFY(w && readyForKeys(w));
+            evaluate(w, QString("newTab('http://127.0.0.1:%1/form')").arg(site.serverPort()));
+            QTRY_COMPARE(evaluate(w, "left.view.title").toString(), "loaded");
+            evaluate(w, "left.view.runJavaScript(\"document.querySelector('input').value='draft';document.title='edited'\")");
+            QTRY_COMPARE(evaluate(w, "left.view.title").toString(), "edited");
+            evaluate(w, "selectTab(1)");
+            QVERIFY(evaluate(w, "pairTab(tabs[1]) && paired===pages[2] && paired.visible && left.visible").toBool());
+            evaluate(w, "toggleSplit(); openShared(tabs[1])");
+            QTRY_VERIFY(evaluate(w, "companions.length===1 && companions[0].selectedId===2 && selectedId===1 && pages[2].visible").toBool());
+            evaluate(w, "pages[2].view.runJavaScript(\"document.title=document.querySelector('input').value\")");
+            QTRY_COMPARE(evaluate(w, "tabs[1].title").toString(), "draft");
+            QVERIFY(evaluate(w, "newSharedTab(companions[0]); companions[0].selectedId===3 && selectedId===1").toBool());
+            QVERIFY(evaluate(w, "companions[0].choose(tabs[1]) && pages[2].view.title==='draft'").toBool());
+            evaluate(w, "companions[0].close()");
+            QTRY_VERIFY(evaluate(w, "!companions.length && !pages[2].visible").toBool());
+            QVERIFY(evaluate(w, "pairTab(tabs[1]) && paired.view.title==='draft' && save()").toBool());
+        }
+        BrowserWindow restored;
+        auto w = restored.engine.rootObjects().value(0);
+        QVERIFY(w);
+        QVERIFY(evaluate(w, "split && paired?.tabId===2 && selectedId===1").toBool());
+        evaluate(w, "selectTab(2)");
+        QVERIFY(evaluate(w, "!split && !paired && left===pages[2]").toBool());
+    }
+
     void sidebarDragOrder()
     {
         BrowserWindow browser;

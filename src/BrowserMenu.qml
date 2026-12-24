@@ -35,6 +35,7 @@ SurfaceMenu {
         ActionRow { text: qsTr("Task manager"); keys: "Shift+Esc"; onTriggered: browser.showTasks() }
         ActionRow { text: qsTr("Developer tools"); keys: "F12"; onTriggered: browser.activePane.toggleTools() }
     }
+    ActionRow { text: qsTr("New shared window"); keys: "Ctrl+N"; onTriggered: browser.openShared() }
     ActionRow { text: qsTr("Keyboard shortcuts"); keys: "F1"; onTriggered: browser.showShortcuts() }
     ActionRow { text: qsTr("Settings"); keys: "Ctrl+,"; onTriggered: browser.openSettings() }
 }

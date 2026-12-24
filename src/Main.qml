@@ -134,7 +134,7 @@ ApplicationWindow {
         contentItem: ListView {
             clip: true
             model: [
-                ["Command bar", "Ctrl+T"], ["Edit address", "Ctrl+L"], ["Private window", "Ctrl+Shift+N"], ["Little Window", "Ctrl+Alt+N"],
+                ["New shared window", "Ctrl+N"], ["Command bar", "Ctrl+T"], ["Edit address", "Ctrl+L"], ["Private window", "Ctrl+Shift+N"], ["Little Window", "Ctrl+Alt+N"],
                 ["Pin or unpin", "Ctrl+D"], ["Close or reset", "Ctrl+W"], ["Reopen", "Ctrl+Shift+T"],
                 ["Recent tab", "Ctrl+Shift+A"], ["Tab by position", "Ctrl+1–9"], ["Space by position", "Alt+1–9"],
                 ["Toggle sidebar", "Ctrl+S"], ["Split", "Ctrl+\\"], ["Switch pane", "F6"], ["Flip split", "Ctrl+Shift+Y"],
@@ -309,6 +309,53 @@ ApplicationWindow {
     property int nextId: 1
     property int selectedId: -1
     property bool split: false
+    property var paired: null
+    readonly property var secondaryPane: paired || right
+    readonly property Item pageContainer: host
+    property var companions: []
+    Component { id: sharedFactory; SharedWindow { browser: win } }
+    function newSharedTab(shell, url = "about:blank") {
+        if (!companions.includes(shell) || nextId >= 2147483647) return
+        const index = tabById.get(shell.selectedId)?.space ?? space
+        const item = tabCommands.blank(nextId++, index, safeUrl(url))
+        tabs = tabs.concat([item])
+        shell.choose(item)
+        if (item.url === "about:blank") shell.page?.editAddress()
+        saveTimer.restart()
+    }
+    function openShared(t = null) {
+        const shell = sharedFactory.createObject(win)
+        if (!shell) return null
+        companions = companions.concat([shell])
+        shell.show()
+        const candidate = t || localTabs.find(item => item.id !== selectedId &&
+            item.id !== paired?.tabId && !pages[item.id]?.companion)
+        if (candidate) shell.choose(candidate)
+        else newSharedTab(shell)
+        return shell
+    }
+    function unpair() {
+        if (!paired) return
+        const page = paired
+        paired = null
+        split = false
+        page.parent = host
+        if (activePane === page) activePane = left
+        if (ready) saveTimer.restart()
+    }
+    function pairTab(item) {
+        if (!item || tabById.get(item.id) !== item || item.space !== space ||
+            item.id === selectedId || cinema || pages[item.id]?.companion) return false
+        const next = livePage(item)
+        if (!next) return false
+        unpair()
+        next.parent = pairHost
+        paired = next
+        split = true
+        next.focusPage()
+        if (ready) saveTimer.restart()
+        return true
+    }
     property bool stacked: false
     property real splitRatio: 0.5
     function flipSplit() {
@@ -332,7 +379,7 @@ ApplicationWindow {
     readonly property var tabById: new Map(tabs.map(t => [t.id,t]))
     readonly property var current: tabById.get(selectedId)
     readonly property var localTabs: tabs.filter(t => t.space === space)
-    readonly property string secondaryAddress: split ? safeUrl(right.view.url.toString()) : "about:blank"
+    readonly property string secondaryAddress: split && !paired ? safeUrl(right.view.url.toString()) : "about:blank"
     property int captionRevision: 0
     SidebarRows { id: visibleRows; browser: win }
     SessionWriter { id: writer; browser: win }
@@ -351,6 +398,7 @@ ApplicationWindow {
         writer.published(change)
         if (change.tabs || change.profileIds) {
             tabHost.reconcile()
+            if (paired && tabById.get(paired.tabId)?.space !== space) unpair()
             if (peek.page && !peek.page.stillAttached()) peek.close()
         }
     }
@@ -371,6 +419,7 @@ ApplicationWindow {
         if (!t) return
         writer.touch(t)
         visibleRows.touch(t.id)
+        for (const shell of companions) shell.revision++
         if (t.id === selectedId) captionRevision++
         if (ready) saveTimer.restart()
     }
@@ -425,12 +474,21 @@ ApplicationWindow {
     function expireInactiveTabs() {
         if (archiveHours === 0) return
         const cutoff = Date.now() - archiveHours * 60 * 60 * 1000
-        const expired = t => !t.home && t.id !== selectedId && t.visited < cutoff
+        const expired = t => !t.home && t.id !== selectedId && t.id !== paired?.tabId && t.visited < cutoff
         const old = tabs.filter(expired).filter(t => t.url !== "about:blank")
         archive = old.sort((a,b) => b.visited - a.visited).concat(archive).slice(0, session.archiveLimit)
         tabs = tabs.filter(t => !expired(t))
     }
     function selectTab(id) { return tabCommands.dispatch("tab.select", {id}) }
+    function livePage(t) {
+        const point = t.sleep
+        const restore = point && point.url === t.url && point.profile === (profileIds[t.space] || 0) &&
+            Number.isFinite(point.x) && Number.isFinite(point.y) && point.zoom >= 0.25 && point.zoom <= 5
+        const page = tabHost.activate(t, profileIds[t.space] || 0, restore ? point : null)
+        if (!page) return
+        if (point) delete t.sleep
+        return page
+    }
     function activateTab(id) {
         if (peek.visible) peek.close()
         if (cinema && selectedId !== id) cinema.exitFullscreen()
@@ -438,16 +496,16 @@ ApplicationWindow {
         if (!t) return
         if (current) { current.visited = Date.now(); writer.touch(current) }
         space = t.space
-        const point = t.sleep
-        const restore = point && point.url === t.url && point.profile === (profileIds[t.space] || 0) &&
-            Number.isFinite(point.x) && Number.isFinite(point.y) && point.zoom >= 0.25 && point.zoom <= 5
-        const page = tabHost.activate(t, profileIds[t.space] || 0, restore ? point : null)
+        if (paired && (paired.tabId === id || tabById.get(paired.tabId)?.space !== space)) unpair()
+        pages[id]?.companion?.detach()
+        const page = livePage(t)
         if (!page) return
-        if (point) delete t.sleep
         selectedId = id
         left = page
-        if (t.folder && folded[space + "/" + t.folder]) {
-            folded = Object.assign({}, folded, {[space + "/" + t.folder]: false})
+        if (t.folder) {
+            const state = Object.assign({}, folded)
+            for (const path of folderPaths(t.folder)) state[space + "/" + path] = false
+            folded = state
         }
         Qt.callLater(revealSelected)
         left.focusPage()
@@ -571,7 +629,7 @@ ApplicationWindow {
         if (other) selectTab(other.id)
     }
     function folderToSpace(folder) {
-        const members = localTabs.filter(t => t.folder === folder)
+        const members = localTabs.filter(t => t.folder && folderPaths(t.folder).includes(folder))
         if (!members.length) return
         let name = folder
         for (let n = 2; spaces.includes(name); n++) name = folder + " " + n
@@ -580,7 +638,7 @@ ApplicationWindow {
         engines = replaceAt(engines, id, engines[space] ?? -1)
         palettes = replaceAt(palettes, id, palettes[space] || 0)
         spaces = spaces.concat([name])
-        for (const tab of members) { tab.space = id; tab.folder = "" }
+        for (const tab of members) { tab.space = id; tab.folder = tab.folder.slice(folder.length + 1) }
         changed()
         tabHost.reconcile()
         switchSpace(id)
@@ -639,6 +697,7 @@ ApplicationWindow {
     }
     function toggleSplit() {
         if (cinema) cinema.exitFullscreen()
+        if (paired) { unpair(); left.focusPage(); return }
         split = !split
         if (split) right.editAddress()
         else left.focusPage()
@@ -862,8 +921,10 @@ ApplicationWindow {
                 stacked = state.stacked === true
                 if (Number.isFinite(state.splitRatio)) splitRatio = Math.max(0.2, Math.min(0.8, state.splitRatio))
                 split = state.split
-                if (split) right.view.url = safeUrl(state.secondary)
                 selectTab(state.selectedId)
+                if (split && state.pairedTabId) {
+                    if (!pairTab(tabById.get(state.pairedTabId))) split = false
+                } else if (split) right.view.url = safeUrl(state.secondary)
                 expireInactiveTabs()
             }
         }
@@ -919,6 +980,7 @@ ApplicationWindow {
         } else {
             session.acknowledgeWrite()
             if (deferredCommands.length) drainCommands()
+            for (const shell of companions.slice()) shell.close()
             closeLittleWindows()
             save()
         }
@@ -955,9 +1017,10 @@ ApplicationWindow {
     }
     Shortcut { sequence: "Ctrl+L"; onActivated: win.activePane.editAddress() }
     Shortcut { sequence: "Ctrl+T"; onActivated: win.openCommand() }
-    Shortcut { sequence: "Ctrl+W"; onActivated: peek.visible ? peek.close() : win.activePane === right ? win.toggleSplit() : win.requestClose(win.current) }
+    Shortcut { sequence: "Ctrl+N"; onActivated: win.openShared() }
+    Shortcut { sequence: "Ctrl+W"; onActivated: peek.visible ? peek.close() : win.activePane === win.secondaryPane ? win.toggleSplit() : win.requestClose(win.current) }
     Shortcut { sequence: "Ctrl+Shift+T"; onActivated: win.restoreTab() }
-    Shortcut { sequence: "Ctrl+D"; enabled: win.activePane !== right; onActivated: win.pin(win.current, false) }
+    Shortcut { sequence: "Ctrl+D"; enabled: win.activePane !== win.secondaryPane; onActivated: win.pin(win.current, false) }
     Shortcut { sequence: "Ctrl+S"; onActivated: win.sidebar = !win.sidebar }
     Shortcut { sequence: "Ctrl+\\"; onActivated: win.toggleSplit() }
     Shortcut { sequence: "F1"; onActivated: win.showShortcuts() }
@@ -974,9 +1037,9 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+E"; onActivated: win.activePane.findSelection() }
     Shortcut { sequence: "Ctrl+R"; onActivated: win.activePane.view.reload() }
     Shortcut { sequence: "Ctrl+Shift+1"; enabled: win.split && !win.cinema; onActivated: win.left.focusPage() }
-    Shortcut { sequence: "Ctrl+Shift+2"; enabled: win.split && !win.cinema; onActivated: right.focusPage() }
+    Shortcut { sequence: "Ctrl+Shift+2"; enabled: win.split && !win.cinema; onActivated: win.secondaryPane.focusPage() }
     Shortcut { sequence: "Ctrl+Shift+Y"; enabled: win.split && !win.cinema; onActivated: win.flipSplit() }
-    Shortcut { sequence: "F6"; onActivated: win.split && win.activePane === win.left ? right.focusPage() : win.left.focusPage() }
+    Shortcut { sequence: "F6"; onActivated: win.split && win.activePane === win.left ? win.secondaryPane.focusPage() : win.left.focusPage() }
     Shortcut { sequence: "Ctrl+Q"; onActivated: win.close() }
 
     function showPeek(url, request = null) {
@@ -1037,7 +1100,7 @@ ApplicationWindow {
             id: tab
             property var resumePoint: null
             property double nextSleepProbe: 0
-            opensInToday: target => tabId > 0 && visible && !!win.current?.home && session.pinOpensTab(target, win.current.url)
+            opensInToday: target => !companion && tabId > 0 && visible && !!win.tabById.get(tabId)?.home && session.pinOpensTab(target, win.tabById.get(tabId).url)
             onNewTodayTab: target => { if (stillAttached() && visible && !rendererLost) win.newTab(target) }
             required property int tabId
             anchors.fill: parent
@@ -1045,9 +1108,11 @@ ApplicationWindow {
             desktopColors: win.desktopColors
             boosts: win.boosts
             toolbarColor: win.tint[3]
-            splitMode: win.split
-            onToggleSidebar: { win.sidebar = !win.sidebar; saveTimer.restart() }
-            onToggleSplit: win.toggleSplit()
+            allowSplit: !companion
+            view.settings.fullScreenSupportEnabled: !companion
+            splitMode: !companion && win.split
+            onToggleSidebar: { if (companion) companion.sidebar = !companion.sidebar; else { win.sidebar = !win.sidebar; saveTimer.restart() } }
+            onToggleSplit: if (!companion) win.toggleSplit()
             required property int accountId
             paneProfile: win.profileFor(accountId)
             searchEngine: win.engineIndex
@@ -1073,9 +1138,10 @@ ApplicationWindow {
                 if (stillAttached() && (enabled ? visible && !rendererLost : win.cinema === tab))
                     win.fullscreen(tab, enabled)
             }
-            visible: tabId < 0 || win.selectedId === tabId
-            selected: win.activePane === tab
-            onActivated: if (visible && stillAttached()) win.activePane = tab
+            property var companion: null
+            visible: tabId < 0 || win.selectedId === tabId || win.paired === tab || !!companion
+            selected: !!companion || win.activePane === tab
+            onActivated: if (!companion && visible && stillAttached()) win.activePane = tab
             view.settings.focusOnNavigationEnabled: false
             onCloseRequested: {
                 if (!stillAttached() || rendererLost) return
@@ -1083,6 +1149,10 @@ ApplicationWindow {
                 else win.closeTab(win.tabById.get(tabId))
             }
             onOpenLink: request => {
+                if (companion && stillAttached() && !rendererLost) {
+                    if (win.safeUrl(request.requestedUrl.toString()) !== "about:blank") win.newSharedTab(companion, request.requestedUrl.toString())
+                    return
+                }
                 if (!stillAttached() || rendererLost || !visible || accountId !== win.profileId) return
                 if (tabId > 0 && request.destination === WebEngineNewWindowRequest.InNewWindow &&
                     win.safeUrl(request.requestedUrl.toString()) !== "about:blank") {
@@ -1124,18 +1194,105 @@ ApplicationWindow {
         for (const t of localTabs) {
             if (t.favorite) continue
             if (t.folder) {
-                if (!folders.has(t.folder)) folders.set(t.folder, [])
-                folders.get(t.folder).push(t)
+                let branch = folders
+                let node
+                for (const path of folderPaths(t.folder)) {
+                    if (!branch.has(path)) branch.set(path, {tabs:[], children:new Map()})
+                    node = branch.get(path)
+                    branch = node.children
+                }
+                node.tabs.push(t)
             } else if (t.home) result.push({tab:t})
             else today.push({tab:t})
         }
-        folders.forEach((children, name) => {
-            result.push({folder:name})
-            if (!folded[space + "/" + name])
-                for (const t of children) result.push({tab:t, child:true})
-        })
+        function append(branch, depth) {
+            branch.forEach((node, path) => {
+                result.push({folder:path, depth})
+                if (folded[space + "/" + path]) return
+                for (const t of node.tabs) result.push({tab:t, child:true, depth:depth + 1})
+                append(node.children, depth + 1)
+            })
+        }
+        append(folders, 0)
         if (result.length) result.push({divider:true})
         return result.concat(today)
+    }
+    // Keep the legacy folder string on disk. Bound nesting for imported names.
+    function folderPaths(name) {
+        const paths = []
+        for (let i = 1; i < name.length - 1 && paths.length < 7; ++i)
+            if (name[i] === "/") paths.push(name.slice(0,i))
+        paths.push(name)
+        return paths
+    }
+    property var marked: []
+    onSpaceChanged: marked = []
+    function markTab(t) {
+        marked = marked.includes(t.id) ? marked.filter(id => id !== t.id) : marked.concat([t.id])
+    }
+    function selection(t) {
+        return marked.includes(t.id) ? localTabs.filter(item => marked.includes(item.id)) : [t]
+    }
+    function organize(items, destination, folder) {
+        if (!items.length || destination < 0 || destination >= spaces.length ||
+            (profileIds[destination] || 0) !== profileId ||
+            items.some(t => tabById.get(t.id) !== t || t.space !== space ||
+                (folder !== undefined && t.url === "about:blank"))) return false
+        const origin = spaceTarget(space)
+        const target = spaceTarget(destination)
+        const ids = new Set(items.map(t => t.id))
+        const change = {tabs:tabs.map(t => {
+            if (!ids.has(t.id)) return t
+            const moved = Object.assign({}, t, {space:destination})
+            if (folder !== undefined) {
+                moved.folder = folder
+                moved.home = t.home || t.url
+                moved.favorite = false
+            }
+            return moved
+        })}
+        if (ids.has(selectedId)) change.space = destination
+        if (!checkpoint(change)) return false
+        tabs = change.tabs
+        if (change.space !== undefined) space = destination
+        published(change)
+        marked = []
+        const moved = change.tabs.filter(t => ids.has(t.id))
+        const previous = new Map(items.map(t => [t.id, {home:t.home, folder:t.folder, favorite:t.favorite}]))
+        const snapshot = moved.map(t => [t, t.folder, t.home, t.favorite])
+        notice.post(qsTr("Moved %n tab(s)", "", items.length), false, qsTr("Undo"), () => {
+            const from = resolveTarget(origin)
+            const to = resolveTarget(target)
+            if (from < 0 || to < 0 || snapshot.some(([t,path,home,favorite]) =>
+                tabById.get(t.id) !== t || t.space !== to || t.folder !== path ||
+                t.home !== home || t.favorite !== favorite)) {
+                notice.post(qsTr("Tabs changed. Move could not be undone."), true)
+                return
+            }
+            const undo = {tabs:tabs.map(t => ids.has(t.id) ?
+                Object.assign({}, t, previous.get(t.id), {space:from}) : t)}
+            if (ids.has(selectedId)) undo.space = from
+            if (!checkpoint(undo)) return
+            tabs = undo.tabs
+            if (undo.space !== undefined) space = from
+            published(undo)
+            Qt.callLater(revealSelected)
+        })
+        Qt.callLater(revealSelected)
+        return true
+    }
+    function sendToSpace(item, index) {
+        if (!item || item.space !== space || item.space === index || tabById.get(item.id) !== item) return
+        const group = selection(item)
+        if ((profileIds[index] || 0) !== profileId) {
+            if (group.length > 1) {
+                notice.post(qsTr("Move tabs to another profile individually"), true)
+                return
+            }
+            crossMove.commit = confirmedMove(item, index)
+            crossMove.open()
+        } else if (group.length > 1) organize(group, index)
+        else confirmedMove(item, index)()
     }
     function sameSection(a, b) {
         return !!a && !!b && a !== b && a.space === space && b.space === space &&
@@ -1157,7 +1314,7 @@ ApplicationWindow {
     }
     function foldAll(collapse) {
         const state = Object.assign({}, folded)
-        for (const tab of localTabs) if (tab.folder) state[space + "/" + tab.folder] = collapse
+        for (const tab of localTabs) if (tab.folder) for (const path of folderPaths(tab.folder)) state[space + "/" + path] = collapse
         folded = state
     }
     function setMute(tab, mute) {
@@ -1305,7 +1462,7 @@ ApplicationWindow {
         ActionRow {
             text: qsTr("Copy all links")
             onTriggered: {
-                const links = win.localTabs.filter(t => t.folder === folderActions.folder).map(t => t.home || t.url)
+                const links = win.localTabs.filter(t => t.folder && win.folderPaths(t.folder).includes(folderActions.folder)).map(t => t.home || t.url)
                 if (session.copyLinks(links)) notice.post(qsTr("Links copied"))
             }
         }
@@ -1339,9 +1496,20 @@ ApplicationWindow {
         }
         ActionRow { text: qsTr("Duplicate tab"); onTriggered: win.newTab(actions.tabItem.url) }
         ActionRow {
+            text: qsTr("Split with current tab")
+            enabled: !!actions.tabItem && actions.tabItem.id !== win.selectedId && !win.pages[actions.tabItem.id]?.companion
+            onTriggered: win.pairTab(actions.tabItem)
+        }
+        ActionRow {
+            text: qsTr("Open in shared window")
+            enabled: !!actions.tabItem && actions.tabItem.id !== win.selectedId && actions.tabItem.id !== win.paired?.tabId && !win.pages[actions.tabItem.id]?.companion
+            onTriggered: win.openShared(actions.tabItem)
+        }
+        ActionRow {
             text: qsTr("Open URL in second profile")
             enabled: actions.tabItem?.url !== "about:blank"
             onTriggered: {
+                win.unpair()
                 if (!win.split) win.toggleSplit()
                 right.navigate(actions.tabItem.url)
             }
@@ -1382,12 +1550,7 @@ ApplicationWindow {
                     required property int index
                     text: modelData
                     enabled: actions.tabItem?.space !== index
-                    onTriggered: {
-                        if ((win.profileIds[index] || 0) !== (win.profileIds[actions.tabItem.space] || 0)) {
-                            crossMove.commit = win.confirmedMove(actions.tabItem, index)
-                            crossMove.open()
-                        } else win.confirmedMove(actions.tabItem, index)()
-                    }
+                    onTriggered: win.sendToSpace(actions.tabItem, index)
                 }
                 onObjectAdded: (index, object) => spaceTargets.insertItem(index, object)
                 onObjectRemoved: (index, object) => spaceTargets.removeItem(object)
@@ -1411,6 +1574,7 @@ ApplicationWindow {
     SpaceOptions { id: options; browser: win }
     Confirmation {
         id: crossMove
+        actionLabel: qsTr("Move tab")
         property var commit: null
         title: qsTr("Move to another profile?")
         message: qsTr("The address will reopen with different sign-ins. Unsaved edits will be lost.")
@@ -1593,6 +1757,10 @@ ApplicationWindow {
                 id: list
                 objectName: "sidebarList"
                 property var dropTab: null
+                property string dropFolder: ""
+                property int dropSpace: -1
+                property bool dropPair: false
+                function resetDrop() { dropPair = false; dropTab = null; dropFolder = ""; dropSpace = -1 }
                 property bool dropAfter: false
                 Layout.preferredHeight: 500
                 Layout.fillWidth: true
@@ -1675,7 +1843,7 @@ ApplicationWindow {
                     width: list.width
                     height: modelData.divider ? 19 : win.metric.height
                     radius: win.metric.corner
-                    color: modelData.divider ? "transparent" : tab?.id === win.selectedId
+                    color: modelData.divider ? "transparent" : win.marked.includes(tab?.id) ? Qt.alpha(theme.accent, 0.31) : tab?.id === win.selectedId
                         ? (theme.cyberpunk ? theme.colors.selection : win.desktopColors ? Qt.alpha(win.ink, 0.18) : "#bcffffff")
                         : rowHover.hovered ? Qt.alpha(win.ink, 0.07) : "transparent"
                     antialiasing: true
@@ -1702,7 +1870,7 @@ ApplicationWindow {
                         color: Qt.alpha(win.ink, 0.12)
                     }
                     Rectangle {
-                        visible: !!row.tab && list.dropTab === row.tab
+                        visible: (!!row.tab && list.dropTab === row.tab) || (!!row.modelData.folder && list.dropFolder === row.modelData.folder)
                         width: row.width
                         height: 3
                         radius: 1.5
@@ -1713,34 +1881,49 @@ ApplicationWindow {
                         anchors.fill: parent
                         acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
                         property var sourceTab: null
+                        property real startX: 0
                         property real startY: 0
                         property bool dragging: false
                         preventStealing: !!row.tab
                         onPressed: event => {
                             dragging = false
+                            startX = event.x
                             startY = event.y
                             sourceTab = event.button === Qt.LeftButton ? row.tab : null
                         }
                         onPositionChanged: event => updateDrop(event)
                         function updateDrop(event) {
                             if (!sourceTab) return
-                            if (!dragging && Math.abs(event.y - startY) < Qt.styleHints.startDragDistance) return
+                            if (!dragging && Math.hypot(event.x - startX, event.y - startY) < Qt.styleHints.startDragDistance) return
                             dragging = true
                             const p = mapToItem(list.contentItem, event.x, event.y)
                             const inside = list.contains(mapToItem(list, event.x, event.y))
+                            list.dropPair = !inside && host.contains(mapToItem(host, event.x, event.y)) &&
+                                sourceTab.id !== win.selectedId && !win.pages[sourceTab.id]?.companion
                             const index = inside ? list.indexAt(p.x, p.y) : -1
                             const target = win.rows[index]?.tab
+                            const dock = mapToItem(spaceDock, event.x, event.y)
+                            list.dropSpace = spaceDock.contains(dock) ?
+                                spaceDock.indexAt(dock.x + spaceDock.contentX, dock.y + spaceDock.contentY) : -1
+                            list.dropFolder = win.rows[index]?.folder || ""
                             list.dropAfter = index > row.index
                             list.dropTab = win.sameSection(sourceTab, target) ? target : null
                         }
-                        onCanceled: { sourceTab = null; list.dropTab = null }
+                        onCanceled: { sourceTab = null; list.resetDrop() }
                         onReleased: event => {
                             updateDrop(event)
                             const target = list.dropTab
                             const source = sourceTab
                             sourceTab = null
-                            list.dropTab = null
-                            if (dragging && target) win.reorderTabs(source, target)
+                            const folder = list.dropFolder
+                            const dest = list.dropSpace
+                            const overPage = list.dropPair
+                            list.resetDrop()
+                            if (!dragging || !source) return
+                            if (dest >= 0) win.sendToSpace(source, dest)
+                            else if (folder) win.organize(win.selection(source), win.space, folder)
+                            else if (target) win.reorderTabs(source, target)
+                            else if (overPage) win.pairTab(source)
                         }
                         onClicked: event => {
                             if (dragging) return
@@ -1755,14 +1938,15 @@ ApplicationWindow {
                             } else if (row.tab) {
                                 if (event.button === Qt.RightButton) win.tabMenu(row.tab, row)
                                 else if (event.button === Qt.MiddleButton) win.requestClose(row.tab)
-                                else win.selectTab(row.tab.id)
+                                else if (event.modifiers & Qt.ControlModifier) win.markTab(row.tab)
+                                else { win.marked = []; win.selectTab(row.tab.id) }
                             }
                         }
                     }
                     RowLayout {
                         visible: !row.modelData.divider
                         anchors.fill: parent
-                        anchors.leftMargin: row.modelData.child ? 26 : 9
+                        anchors.leftMargin: 9 + Math.min(5, row.modelData.depth || 0) * 14
                         anchors.rightMargin: 5
                         spacing: 10
                         Loader {
@@ -1786,7 +1970,7 @@ ApplicationWindow {
                             renderType: Text.NativeRendering
                             font.pixelSize: win.metric.text
                             font.weight: row.modelData.folder ? Font.DemiBold : row.tab?.id === win.selectedId ? Font.Medium : Font.Normal
-                            text: { row.rowRevision; return row.tab ? (row.tab.sleep ? "☾  " : "") + (row.tab.muted ? "🔇  " : "") + win.caption(row.tab) : row.modelData.folder || "" }
+                            text: { row.rowRevision; return row.tab ? (row.tab.sleep ? "☾  " : "") + (row.tab.muted ? "🔇  " : "") + win.caption(row.tab) : row.modelData.folder?.split("/").pop().trim() || row.modelData.folder || "" }
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
                             color: win.ink
@@ -1881,7 +2065,7 @@ ApplicationWindow {
                             }
                             background: Rectangle {
                                 radius: 8
-                                color: reorder.active ? Qt.alpha(win.ink, 0.16) : "transparent"
+                                color: list.dropSpace === parent.index ? Qt.alpha(theme.accent, 0.42) : reorder.active ? Qt.alpha(win.ink, 0.16) : "transparent"
                             }
                             contentItem: Text {
                                 text: win.spaceIcon(parent.index)
@@ -1915,7 +2099,25 @@ ApplicationWindow {
             readonly property real first: Math.round(Math.min(extent - minimum, Math.max(minimum, win.splitRatio * extent)))
             Item {
                 id: host
-                visible: win.cinema !== right
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    z: 10
+                    visible: list.dropPair
+                    color: Qt.alpha(theme.accent, 0.13)
+                    border.color: theme.accent
+                    border.width: 2
+                    radius: 14
+                    Label {
+                        anchors.centerIn: parent
+                        text: qsTr("Drop to split")
+                        color: theme.foreground
+                        font.bold: true
+                        padding: 14
+                        background: SurfaceFrame {}
+                    }
+                }
+                visible: win.cinema !== win.secondaryPane
                 width: panes.both && !win.stacked ? panes.first : parent.width
                 height: panes.both && win.stacked ? panes.first : parent.height
             }
@@ -1945,12 +2147,18 @@ ApplicationWindow {
                     color: Qt.alpha(win.ink, divider.containsMouse ? 0.55 : 0.2)
                 }
             }
+            Item {
+                id: pairHost
+                visible: !!win.paired && (!win.cinema || win.cinema === win.paired)
+                x: right.x; y: right.y
+                width: right.width; height: right.height
+            }
             BrowserPane {
                 onPdfFinished: (path, ok) => win.pdfFinished(path, ok)
                 id: right
                 objectName: "right"
                 onFullscreenChangedByPage: enabled => win.fullscreen(right, enabled)
-                visible: win.split && (!win.cinema || win.cinema === right)
+                visible: !win.paired && win.split && (!win.cinema || win.cinema === right)
                 desktopColors: win.desktopColors
                 boosts: win.boosts
                 toolbarColor: win.tint[3]
@@ -2024,6 +2232,7 @@ ApplicationWindow {
         function start(tab, rename = -1) {
             renameIndex = rename
             item = tab
+            nameField.placeholderText = tab ? qsTr("Work/Research") : qsTr("Space name")
             nameField.text = tab ? tab.folder : (rename >= 0 ? win.spaces[rename] : "")
             open()
             nameField.forceActiveFocus()
@@ -2036,10 +2245,7 @@ ApplicationWindow {
         onAccepted: {
             let name = nameField.text.trim()
             if (item) {
-                item.home = item.home || item.url
-                item.favorite = false
-                item.folder = name
-                win.changed()
+                win.organize(win.selection(item), win.space, name)
             } else if (name && !win.spaces.includes(name)) {
                 if (renameIndex >= 0) {
                     win.spaces = win.spaces.map((old, index) => index === renameIndex ? name : old)
@@ -2089,6 +2295,7 @@ ApplicationWindow {
                 [qsTr("Clear Cookies and Cache"), () => { erase.profile = activePane.paneProfile; erase.open() }],
                 [qsTr("Boost This Site"), () => editBoost()],
                 [qsTr("Keyboard Shortcuts"), () => showShortcuts()],
+                [qsTr("New shared window"), () => openShared()],
                 [qsTr("New Little Window"), () => littleWindow()],
                 [qsTr("Close Little Windows"), () => closeLittleWindows()],
                 [qsTr("Air Traffic Control · Route External Links"), () => editRoutes()],

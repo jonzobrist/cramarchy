@@ -11,12 +11,12 @@ For 1.4, test these interactions on Thoth with disposable profiles. Track compar
 | Workflow | Current evidence | Remaining acceptance check |
 | --- | --- | --- |
 | Return to a page | `recentTabChooser` exercises recent order, reverse wrap, Escape and Ctrl release within one space. | Compare held-key timing, focus return and previews against the reference browsers. |
-| Arrange a sidebar | `sidebarDragOrder` exercises pointer drag, active selection, serialized order and rejection of stale or pinned targets. | Drag into nested folders and across spaces, undo, then restart and check pinned homes and account ownership. |
-| Work side by side | The second pane opens URLs in a separate profile. | Save two existing tabs as a group, switch spaces and reopen it with both page histories, accounts and keyboard focus intact. |
+| Arrange a sidebar | `workflowDrops` and `nestedOrganization` cover Ctrl-click, space drops, nested paths, undo and restart. | Move a whole folder subtree and verify rollback after a failed save. |
+| Work side by side | `liveWorkspaces` checks retained form state and reopening a pair. | Restore multiple named groups and last-focused pane per space. |
 | Follow a link without losing context | Peek can promote its live page to a tab. | Compare gestures from pinned and ordinary tabs, dismissal focus and promotion after redirects. |
-| Open another window | Little Window provides a separate browsing surface. | Change a shared sidebar in one full window and observe the other while keeping each window’s selection independent. |
+| Open another window | `liveWorkspaces` moves a live page to a shared companion and back. | Restore multiple windows and offer the full tree in companions. |
 
-Prioritize folder and space drop targets next, followed by persistent split groups and shared windows. Use the larger inventory to track remaining scope.
+Next, extend the shared sidebar tree, group persistence and independent window restoration. Use the larger inventory to track remaining scope.
 
 ## Execution order
 
